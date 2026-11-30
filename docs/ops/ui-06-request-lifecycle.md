@@ -56,7 +56,9 @@ WHERE status IN ('open', 'paused')
 GROUP BY "authorId"
 HAVING COUNT(*) > 1;
 
-CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS prayer_request_one_active_per_author
+-- Ver gate DB-INVARIANT-01 / docs/ops/db-invariant-01.md
+-- Migration: 20261130120000_db_invariant_01_one_active_request
+CREATE UNIQUE INDEX CONCURRENTLY prayer_request_one_active_per_author
 ON "prayer_request" ("authorId")
 WHERE status IN ('open', 'paused')
   AND "isSyntheticFixture" = false;
@@ -66,14 +68,11 @@ WHERE status IN ('open', 'paused')
 
 - Impede duplicidade de pedidos ativos mesmo sob corrida além do lock de aplicação.
 - Fixtures sintéticas ficam fora do índice (ambiente de teste).
-- `CREATE INDEX CONCURRENTLY` não trava writes longos, mas exige janela sem migration transacional clássica do Prisma.
+- `CREATE INDEX CONCURRENTLY` não trava writes longos; aplicação via `prisma db execute` + `migrate resolve --applied` (não `migrate deploy` transacional).
 
-### Plano de aplicação (gate futuro autorizado)
+### Plano de aplicação
 
-1. Rodar a auditoria `SELECT` em Preview e Production (somente leitura).
-2. Se `active_count > 1` existir: **parar** — resolução manual/autorizada, sem auto-fix.
-3. Aplicar o índice em Preview; validar publicação/pause/resume/close.
-4. Só então considerar Production sob autorização explícita.
+Autorizado e documentado em `docs/ops/db-invariant-01.md` (Preview apenas). Production permanece fora do escopo.
 
 ### Rollback
 
@@ -83,4 +82,4 @@ DROP INDEX CONCURRENTLY IF EXISTS prayer_request_one_active_per_author;
 
 ### Autorização
 
-**MIGRATION AUTHORIZATION: PENDING** — não executar neste gate UI-06.1.
+**MIGRATION AUTHORIZATION: DB-INVARIANT-01** — Preview `oraora-preview` / `store_xYaw5J0xe3Gb9T89` apenas.

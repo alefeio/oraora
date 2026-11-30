@@ -1,5 +1,5 @@
 /**
- * UI-06.1 — vínculo permanente do domínio de homologação à branch de ciclo de vida.
+ * DB-INVARIANT-01 — vínculo permanente do domínio de homologação à branch do índice parcial.
  *
  * Uso:
  *   npx tsx scripts/prepare-homologation-alias.ts --check
@@ -17,7 +17,7 @@ import path from "node:path"
 const HOMOLOG_HOST = "homologacao.oraora.ia.br"
 const PROJECT = "oraora"
 const SCOPE = "alefeios-projects"
-const BRANCH = "feature/ui-06-1-request-lifecycle"
+const BRANCH = "feature/db-invariant-01"
 const BETTER_AUTH_ORIGIN = `https://${HOMOLOG_HOST}`
 
 const apply = process.argv.includes("--apply")
@@ -84,7 +84,7 @@ async function main() {
   if (!apply) {
     console.info(
       aligned
-        ? "check_ok: domínio já aponta para a branch do UI-06.1."
+        ? "check_ok: domínio já aponta para a branch DB-INVARIANT-01."
         : `check_drift: gitBranch atual=${String(before.gitBranch ?? "null")}; desejado=${BRANCH}. Rode --apply.`,
     )
     return
@@ -126,7 +126,7 @@ async function main() {
         "vercel",
         "alias",
         "set",
-        "oraora-git-feature-ui-06-1-request-lifecycle-alefeios-projects.vercel.app",
+        "oraora-git-feature-db-invariant-01-alefeios-projects.vercel.app",
         HOMOLOG_HOST,
         "--scope",
         SCOPE,

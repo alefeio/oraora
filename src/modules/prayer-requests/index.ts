@@ -19,6 +19,7 @@ export {
   transitionOwnedPrayerRequest,
   requestAcceptsPrayers,
 } from "./lifecycle"
+export { isActiveOwnedRequestUniqueViolation } from "./active-request-conflict"
 export type { RequestLifecycleAction, TransitionOwnedPrayerRequestInput } from "./lifecycle"
 export {
   listActiveCategories,
