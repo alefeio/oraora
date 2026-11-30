@@ -1,5 +1,6 @@
 /**
- * Catálogo oficial de referências (sem texto de traduções protegidas).
+ * Catálogo oficial de referências (translationCode="" / reference_only).
+ * Textos licenciados BLIVRE: `blivre-edition.ts` + DATA-03 (translationCode=BLIVRE).
  * Fonte canônica espelhada em scripts/seed-scripture.ts.
  */
 export const SCRIPTURE_PASSAGES = [

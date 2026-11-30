@@ -1,6 +1,14 @@
+import { resolveExposedScriptureText } from "@/modules/scripture/text-exposure"
+import { BLIVRE_EDITION } from "@/modules/scripture/blivre-edition"
+
 type Passage = {
   id: string
   referenceLabel: string
+  book?: string | null
+  chapter?: number | null
+  verseStart?: number | null
+  verseEnd?: number | null
+  translationCode?: string | null
   licenseStatus: string
   textBody: string | null
 } | null
@@ -26,6 +34,12 @@ type PrayerRow = {
   validation: Validation
 }
 
+function translationLabel(code: string | null | undefined): string | null {
+  if (!code) return null
+  if (code === BLIVRE_EDITION.translationCode) return BLIVRE_EDITION.attributionShort
+  return code
+}
+
 /** DTO do intercessor / admin — não inclui dados privados do beneficiário. */
 export function toPrayerDto(row: PrayerRow) {
   return {
@@ -39,11 +53,19 @@ export function toPrayerDto(row: PrayerRow) {
       ? {
           id: row.scripturePassage.id,
           referenceLabel: row.scripturePassage.referenceLabel,
+          book: row.scripturePassage.book ?? null,
+          chapter: row.scripturePassage.chapter ?? null,
+          verseStart: row.scripturePassage.verseStart ?? null,
+          verseEnd: row.scripturePassage.verseEnd ?? null,
+          translationCode: row.scripturePassage.translationCode || null,
+          translationLabel: translationLabel(row.scripturePassage.translationCode),
           licenseStatus: row.scripturePassage.licenseStatus,
-          textBody:
-            row.scripturePassage.licenseStatus === "reference_only"
-              ? null
-              : row.scripturePassage.textBody,
+          textBody: resolveExposedScriptureText({
+            referenceLabel: row.scripturePassage.referenceLabel,
+            translationCode: row.scripturePassage.translationCode,
+            licenseStatus: row.scripturePassage.licenseStatus,
+            textBody: row.scripturePassage.textBody,
+          }),
         }
       : null,
     validation: row.validation

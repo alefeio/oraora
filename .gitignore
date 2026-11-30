@@ -46,6 +46,7 @@ next-env.d.ts
 
 # local docker volumes / dumps
 /tmp
+/tmp-blivre
 *.sql.bak
 
 # OS

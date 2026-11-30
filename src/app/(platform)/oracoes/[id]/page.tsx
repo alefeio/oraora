@@ -150,21 +150,33 @@ async function PrayerStatusContent({ params }: PageProps) {
                     ? "não liberou pedido"
                     : outcome}
             </Badge>
-            {dto.scripture ? (
-              <span className="text-sm text-text-secondary">
-                Passagem: {dto.scripture.referenceLabel}
-              </span>
-            ) : null}
           </div>
-          <p className="whitespace-pre-wrap text-base leading-7 text-text-primary">{dto.body}</p>
-          {dto.scripture?.textBody ? (
-            <p className="border-t border-border pt-4 text-sm leading-6 text-text-secondary">
-              {dto.scripture.textBody}
-            </p>
-          ) : dto.scripture ? (
-            <p className="border-t border-border pt-4 text-xs leading-5 text-text-muted">
-              Texto bíblico não exibido: licença ainda não autorizada para o corpo completo.
-            </p>
+          <div className="space-y-2">
+            <h2 className="text-sm font-semibold text-text-primary">Oração</h2>
+            <p className="whitespace-pre-wrap text-base leading-7 text-text-primary">{dto.body}</p>
+          </div>
+          {dto.scripture ? (
+            <div className="space-y-2 border-t border-border pt-4">
+              <h2 className="text-sm font-semibold text-text-primary">Palavra</h2>
+              <p className="text-sm text-text-secondary">
+                {dto.scripture.referenceLabel}
+                {dto.scripture.translationLabel
+                  ? ` · ${dto.scripture.translationLabel}`
+                  : dto.scripture.translationCode
+                    ? ` · ${dto.scripture.translationCode}`
+                    : ""}
+              </p>
+              {dto.scripture.textBody ? (
+                <p className="text-sm leading-6 text-text-primary sm:text-[0.95rem]">
+                  {dto.scripture.textBody}
+                </p>
+              ) : (
+                <p className="text-xs leading-5 text-text-muted">
+                  Apenas a referência está disponível. O texto integral não está autorizado para
+                  exibição nesta passagem.
+                </p>
+              )}
+            </div>
           ) : null}
         </Card>
 

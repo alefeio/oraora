@@ -5,6 +5,7 @@ import {
   PRODUCT_PRINCIPLE,
   PRODUCT_TAGLINE,
 } from "@/lib/config/product"
+import { BLIVRE_EDITION } from "@/modules/scripture/blivre-edition"
 
 export function SiteFooter() {
   return (
@@ -25,6 +26,9 @@ export function SiteFooter() {
           <p className="m-0 max-w-2xl text-[0.78rem] leading-5 text-text-muted">
             Ambiente em desenvolvimento. Oração e reciprocidade já existem; solidariedade financeira
             ainda não está disponível.
+          </p>
+          <p className="m-0 max-w-2xl text-[0.72rem] leading-5 text-text-muted">
+            {BLIVRE_EDITION.attributionFull}
           </p>
         </div>
       </div>
