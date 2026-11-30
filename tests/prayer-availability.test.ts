@@ -13,7 +13,14 @@ describe("getPrayerSubmissionAvailability", () => {
     if (!result.canSubmit) expect(result.reason).toBe("SELF_PRAYER_FORBIDDEN")
   })
 
-  it("bloqueia pedido encerrado e removido", () => {
+  it("bloqueia pedido pausado, encerrado e removido", () => {
+    expect(
+      getPrayerSubmissionAvailability({
+        requestStatus: "paused",
+        contentVisibility: "authenticated",
+        viewerIsAuthor: false,
+      }),
+    ).toMatchObject({ canSubmit: false, reason: "REQUEST_PAUSED" })
     expect(
       getPrayerSubmissionAvailability({
         requestStatus: "closed",
@@ -30,17 +37,10 @@ describe("getPrayerSubmissionAvailability", () => {
     ).toBe(false)
   })
 
-  it("permite open e paused (espelha submitPrayer atual)", () => {
+  it("permite somente open", () => {
     expect(
       getPrayerSubmissionAvailability({
         requestStatus: "open",
-        contentVisibility: "authenticated",
-        viewerIsAuthor: false,
-      }).canSubmit,
-    ).toBe(true)
-    expect(
-      getPrayerSubmissionAvailability({
-        requestStatus: "paused",
         contentVisibility: "authenticated",
         viewerIsAuthor: false,
       }).canSubmit,
@@ -52,6 +52,7 @@ describe("getPrayerReadAccess", () => {
   const prayer = {
     intercessorId: "inter_1",
     beneficiaryId: "ben_1",
+    status: "submitted",
     validation: { outcome: "pending" },
   }
 
@@ -67,6 +68,17 @@ describe("getPrayerReadAccess", () => {
         { ...prayer, validation: { outcome: "accepted" } },
       ),
     ).toBe("allowed")
+  })
+
+  it("oculta oração retirada do beneficiário e mantém histórico do intercessor", () => {
+    const withdrawn = {
+      ...prayer,
+      status: "withdrawn",
+      validation: { outcome: "accepted" },
+    }
+    expect(getPrayerReadAccess({ id: "ben_1", role: "USER" }, withdrawn)).toBe("hidden")
+    expect(getPrayerReadAccess({ id: "inter_1", role: "USER" }, withdrawn)).toBe("allowed")
+    expect(getPrayerReadAccess({ id: "admin", role: "ADMIN" }, withdrawn)).toBe("allowed")
   })
 
   it("bloqueia conta suspensa e terceiros", () => {

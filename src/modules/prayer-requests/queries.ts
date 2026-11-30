@@ -27,8 +27,7 @@ export async function listFeedPrayerRequests(input?: {
   now?: Date
   viewerUserId?: string
 }): Promise<PublicPrayerRequestDto[]> {
-  const now = input?.now ?? new Date()
-
+  // Leitura de DB (request-bound) antes de qualquer carimbo de ranking.
   const rows = await prisma.prayerRequest.findMany({
     where: {
       status: "open",
@@ -44,6 +43,9 @@ export async function listFeedPrayerRequests(input?: {
 
   const policyRow = await getActivePolicy("feed")
   const policy = policyRow ? parseFeedPolicyDocument(policyRow.document) : null
+
+  // Timestamp de ranking só após I/O dinâmico (compatível com cacheComponents).
+  const now = input?.now ?? new Date()
 
   const ranked = rankPrayerRequestsForFeed(
     rows.map((row) => ({
@@ -103,9 +105,12 @@ export async function getReadablePrayerRequestById(
   }
   if (row.contentVisibility !== "authenticated") return null
   if (!isReadableStatus(row.status)) return null
-  if (!row.category.active && row.status === "open") {
-    // categoria inativa: ainda permite leitura direta de pedido já conhecido? Spec: restricted/removed blocked.
-    // Mantém leitura se status legível e visibility authenticated.
+
+  // paused/closed: apenas o titular (histórico privado). Terceiros não acessam só com o id.
+  if (row.status === "paused" || row.status === "closed") {
+    if (!options?.viewerUserId || options.viewerUserId !== row.authorId) {
+      return null
+    }
   }
 
   const policyRow = await getActivePolicy("feed")

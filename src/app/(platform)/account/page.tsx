@@ -8,6 +8,7 @@ import { Card, EmptyState } from "@/components/ui/card"
 import { requireUser } from "@/lib/auth/session"
 import { PRODUCT_DISPLAY_NAME } from "@/lib/config/product"
 import { requestStatusLabel } from "@/lib/ui/request-status"
+import { RequestLifecycleActions } from "@/components/prayer/request-lifecycle-actions"
 import { getPrayerJourneySnapshot } from "@/modules/account"
 
 export const metadata = {
@@ -98,10 +99,10 @@ async function AccountJourneyContent() {
                   Orações recebidas
                 </ButtonLink>
               </div>
-              <p className="text-xs leading-5 text-text-muted">
-                Encerramento voluntário do pedido estará disponível em breve, com confirmação
-                explícita — sem exigir declaração de milagre ou atendimento.
-              </p>
+              <RequestLifecycleActions
+                requestId={currentRequest.id}
+                status={currentRequest.status}
+              />
             </Card>
           ) : (
             <EmptyState

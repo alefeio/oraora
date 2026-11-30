@@ -1,4 +1,4 @@
-export { getPrayerJourneySnapshot } from "./journey-snapshot"
+export { getPrayerJourneySnapshot, resolveJourneyNextAction } from "./journey-snapshot"
 export type {
   JourneySnapshot,
   JourneyMetrics,

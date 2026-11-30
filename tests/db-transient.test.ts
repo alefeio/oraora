@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest"
 import {
   BudgetTimeoutError,
+  HEALTH_PROBE,
   isTransientPrismaPostgresError,
   LOCAL_CONNECT_RETRY,
+  monotonicNow,
   SERVERLESS_CONNECT_RETRY,
   withAttemptDeadline,
   withTransientDbRetry,
@@ -17,8 +19,31 @@ describe("isTransientPrismaPostgresError", () => {
     ).toBe(true)
   })
 
+  it("reconhece timeout exceeded when trying to connect (incidente UI-06.1A)", () => {
+    expect(
+      isTransientPrismaPostgresError(new Error("timeout exceeded when trying to connect")),
+    ).toBe(true)
+  })
+
+  it("reconhece erro encapsulado (Prisma / Better Auth cause)", () => {
+    const nested = new Error("timeout exceeded when trying to connect")
+    const wrapped = new Error("FAILED_TO_GET_SESSION")
+    ;(wrapped as Error & { cause?: unknown }).cause = nested
+    expect(isTransientPrismaPostgresError(wrapped)).toBe(true)
+
+    const prismaLike = {
+      name: "PrismaClientKnownRequestError",
+      message: "Can't reach database server",
+      code: "P1001",
+    }
+    expect(isTransientPrismaPostgresError(prismaLike)).toBe(true)
+  })
+
   it("não trata erro SQL permanente como transitório", () => {
     expect(isTransientPrismaPostgresError(new Error('relation "user" does not exist'))).toBe(
+      false,
+    )
+    expect(isTransientPrismaPostgresError(new Error("password authentication failed"))).toBe(
       false,
     )
   })
@@ -32,6 +57,21 @@ describe("retry budgets", () => {
     )
     expect(SERVERLESS_CONNECT_RETRY.budgetMs + 5_000).toBeLessThanOrEqual(20_000)
     expect(LOCAL_CONNECT_RETRY.budgetMs).toBeLessThanOrEqual(12_000)
+  })
+
+  it("health probe fica abaixo do maxDuration da rota (10s) e do orçamento de connect", () => {
+    expect(HEALTH_PROBE.budgetMs).toBeLessThanOrEqual(2_500)
+    expect(HEALTH_PROBE.maxAttempts).toBe(1)
+    expect(HEALTH_PROBE.budgetMs).toBeLessThan(SERVERLESS_CONNECT_RETRY.budgetMs)
+    expect(HEALTH_PROBE.budgetMs + 2_000).toBeLessThanOrEqual(10_000)
+  })
+
+  it("relógio padrão de duração é monotônico (performance.now)", () => {
+    const a = monotonicNow()
+    const b = monotonicNow()
+    expect(b).toBeGreaterThanOrEqual(a)
+    // Não usa Date.now — valor absoluto de epoch seria >> 1e12
+    expect(a).toBeLessThan(1e12)
   })
 })
 
@@ -85,6 +125,21 @@ describe("withTransientDbRetry", () => {
     expect(result).toBe("ok")
     expect(calls).toBe(3)
     expect(sleep).toHaveBeenCalled()
+  })
+
+  it("repete timeout exceeded when trying to connect", async () => {
+    let calls = 0
+    const sleep = vi.fn(async () => undefined)
+    const result = await withTransientDbRetry(
+      async () => {
+        calls += 1
+        if (calls < 2) throw new Error("timeout exceeded when trying to connect")
+        return "recovered"
+      },
+      { delayMs: 5, maxAttempts: 3, budgetMs: 2_000, attemptTimeoutMs: 500, sleep },
+    )
+    expect(result).toBe("recovered")
+    expect(calls).toBe(2)
   })
 
   it("não repete erros permanentes", async () => {

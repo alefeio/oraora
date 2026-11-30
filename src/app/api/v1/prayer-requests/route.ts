@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { failure, ok } from "@/lib/api/http"
 import { requireUserApi } from "@/lib/auth/session"
+import { apiFailureIfTransient } from "@/lib/db/guard"
 import { DomainError } from "@/modules/intercession"
 import { createPrayerRequest, listFeedPrayerRequests } from "@/modules/prayer-requests"
 import { PUBLIC_IDENTITY_MODES } from "@/modules/prayer-requests/types"
@@ -30,7 +31,9 @@ export async function GET(request: Request) {
         note: "Ordenação prioriza quem recebeu menos orações, conforme política versionada.",
       },
     })
-  } catch {
+  } catch (err) {
+    const transient = apiFailureIfTransient(err)
+    if (transient) return transient
     return failure(500, "Não foi possível carregar o feed.")
   }
 }

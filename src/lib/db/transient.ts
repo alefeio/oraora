@@ -1,18 +1,71 @@
 /**
- * Erros transitórios conhecidos do proxy Prisma Postgres (cold-start / scale-to-zero).
+ * Erros transitórios conhecidos do proxy Prisma Postgres / pool pg (cold-start / scale-to-zero).
  * Não inclui falhas de autenticação, DNS permanente ou SQL inválido.
+ *
+ * Inclui a mensagem real observada em Preview (UI-06.1A):
+ * `timeout exceeded when trying to connect` (pg connectionTimeoutMillis).
+ *
+ * UI-06.1B: relógio de duração padrão é `performance.now()` (compatível com
+ * cacheComponents / prerender). Timestamps de negócio continuam em `Date`/`new Date()`.
  */
+
+function collectErrorTexts(error: unknown, depth = 0): string[] {
+  if (depth > 6 || error == null) return []
+  const texts: string[] = []
+
+  if (typeof error === "string") {
+    texts.push(error)
+    return texts
+  }
+
+  if (error instanceof Error) {
+    texts.push(error.message)
+    texts.push(error.name)
+    if ("code" in error && error.code != null) texts.push(String(error.code))
+    if ("cause" in error && error.cause) {
+      texts.push(...collectErrorTexts(error.cause, depth + 1))
+    }
+  } else if (typeof error === "object") {
+    const record = error as Record<string, unknown>
+    if (typeof record.message === "string") texts.push(record.message)
+    if (typeof record.code === "string" || typeof record.code === "number") {
+      texts.push(String(record.code))
+    }
+    if (record.cause) texts.push(...collectErrorTexts(record.cause, depth + 1))
+    if (record.error) texts.push(...collectErrorTexts(record.error, depth + 1))
+  }
+
+  return texts
+}
+
+const TRANSIENT_PATTERNS: RegExp[] = [
+  /Failed to connect to upstream database/i,
+  /Connection terminated unexpectedly/i,
+  /timeout expired/i,
+  /timeout exceeded when trying to connect/i,
+  /Connection terminated due to connection timeout/i,
+  /ECONNRESET/i,
+  /ETIMEDOUT/i,
+  /ECONNREFUSED/i,
+  /budget_exhausted/i,
+  /P1001/,
+  /P1002/,
+  /P1017/,
+]
+
 export function isTransientPrismaPostgresError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  return (
-    /Failed to connect to upstream database/i.test(message) ||
-    /Connection terminated unexpectedly/i.test(message) ||
-    /timeout expired/i.test(message) ||
-    /Connection terminated due to connection timeout/i.test(message) ||
-    /ECONNRESET/i.test(message) ||
-    /ETIMEDOUT/i.test(message) ||
-    /budget_exhausted/i.test(message)
-  )
+  const texts = collectErrorTexts(error)
+  if (texts.length === 0) return false
+  const haystack = texts.join("\n")
+  return TRANSIENT_PATTERNS.some((pattern) => pattern.test(haystack))
+}
+
+/**
+ * Relógio monotônico para orçamentos/duração.
+ * Não usar para timestamps de negócio ou saída renderizada.
+ */
+export function monotonicNow(): number {
+  return performance.now()
 }
 
 export type TransientRetryOptions = {
@@ -27,17 +80,23 @@ export type TransientRetryOptions = {
    */
   attemptTimeoutMs?: number
   sleep?: (ms: number) => Promise<void>
+  /** Relógio injetável (testes). Padrão: performance.now. */
   now?: () => number
   /**
    * Chamado quando a operação original resolve depois do timeout do race.
    * Usado para liberar PoolClient tardio sem vazar conexão.
    */
   onLateResult?: (value: unknown) => void
+  /** Rótulo sanitizado para logs (sem PII). */
+  probeLabel?: string
 }
 
 /**
  * Orçamento de conexão serverless: cabe sob maxDuration da reconciliação (20s)
- * e das rotas de oração/health (25s), deixando margem para auth + consultas + TX.
+ * e das rotas de oração (25s). Health usa probe dedicado com teto próprio.
+ *
+ * Retry de conexão vive só no pool.connect — evitar segundo envelope em getSession
+ * (amplificação 3×3 → risco de FUNCTION_INVOCATION_TIMEOUT).
  */
 export const SERVERLESS_CONNECT_RETRY: Required<
   Pick<TransientRetryOptions, "budgetMs" | "delayMs" | "maxAttempts" | "attemptTimeoutMs">
@@ -56,6 +115,19 @@ export const LOCAL_CONNECT_RETRY: Required<
   delayMs: 500,
   maxAttempts: 4,
   attemptTimeoutMs: 4_000,
+}
+
+/**
+ * Probe de saúde: uma tentativa curta, sem esgotar o orçamento completo do pool.
+ * Garante resposta controlada (503) antes de FUNCTION_INVOCATION_TIMEOUT.
+ */
+export const HEALTH_PROBE: Required<
+  Pick<TransientRetryOptions, "budgetMs" | "delayMs" | "maxAttempts" | "attemptTimeoutMs">
+> = {
+  budgetMs: 2_500,
+  delayMs: 0,
+  maxAttempts: 1,
+  attemptTimeoutMs: 2_500,
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -82,7 +154,7 @@ export async function withAttemptDeadline<T>(
 ): Promise<T> {
   if (timeoutMs <= 0) throw new BudgetTimeoutError(timeoutMs)
 
-  const now = options.now ?? Date.now
+  const now = options.now ?? monotonicNow
   let winner: "pending" | "operation" | "timeout" = "pending"
   let timer: ReturnType<typeof setTimeout> | undefined
   const started = now()
@@ -92,7 +164,6 @@ export async function withAttemptDeadline<T>(
     .then((value) => {
       if (winner === "timeout") {
         options.onLateResult?.(value)
-        // Mantém a promise rejeitada para não “ganhar” de novo após cleanup.
         throw new BudgetTimeoutError(0)
       }
       winner = "operation"
@@ -100,7 +171,6 @@ export async function withAttemptDeadline<T>(
     })
     .catch((error: unknown) => {
       if (winner === "timeout") {
-        // Erro tardio: engole para evitar unhandledRejection após timeout.
         return undefined as never
       }
       throw error
@@ -122,10 +192,15 @@ export async function withAttemptDeadline<T>(
   }
 }
 
+function redactDatabaseMessage(message: string) {
+  return message.replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted-url]")
+}
+
 /**
  * Repete operações de conexão/consulta quando o upstream Prisma Postgres está frio.
  * Erros permanentes são relançados imediatamente.
- * Cada tentativa é limitada ao tempo restante do orçamento (e a attemptTimeoutMs).
+ * Não usar em transações de escrita já iniciadas.
+ * Não empilhar sobre outro withTransientDbRetry da mesma cadeia (ex.: getSession).
  */
 export async function withTransientDbRetry<T>(
   operation: () => Promise<T>,
@@ -136,8 +211,9 @@ export async function withTransientDbRetry<T>(
   const maxAttempts = options.maxAttempts ?? LOCAL_CONNECT_RETRY.maxAttempts
   const attemptTimeoutMs = options.attemptTimeoutMs ?? LOCAL_CONNECT_RETRY.attemptTimeoutMs
   const sleep = options.sleep ?? defaultSleep
-  const now = options.now ?? Date.now
+  const now = options.now ?? monotonicNow
   const deadline = now() + budgetMs
+  const probeLabel = options.probeLabel ?? "db_op"
 
   let attempt = 0
   let lastError: unknown
@@ -164,11 +240,15 @@ export async function withTransientDbRetry<T>(
       const wait = Math.min(delayMs * attempt, 1_500, remainingAfter)
       if (wait <= 0) break
 
+      const message = error instanceof Error ? redactDatabaseMessage(error.message) : "unknown"
       console.warn("transient_db_retry", {
+        probe: probeLabel,
         attempt,
         waitMs: wait,
-        remainingBudgetMs: remainingAfter,
-        attemptCapMs: attemptCap,
+        remainingBudgetMs: Math.round(remainingAfter),
+        attemptCapMs: Math.round(attemptCap),
+        errorName: error instanceof Error ? error.name : "Error",
+        errorHint: message.slice(0, 120),
       })
       await sleep(wait)
     }

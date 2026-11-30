@@ -7,8 +7,11 @@ import { Badge } from "@/components/ui/badge"
 import { ButtonLink } from "@/components/ui/button"
 import { requireUser } from "@/lib/auth/session"
 import { PRODUCT_DISPLAY_NAME } from "@/lib/config/product"
+import { redirectIfTransientDb } from "@/lib/db/guard"
+import { RequestLifecycleActions } from "@/components/prayer/request-lifecycle-actions"
 import { getPrayerSubmissionAvailability } from "@/modules/intercession/prayer-availability"
 import { getReadablePrayerRequestById } from "@/modules/prayer-requests"
+import { requestStatusLabel } from "@/lib/ui/request-status"
 
 export const metadata = {
   title: `Pedido · ${PRODUCT_DISPLAY_NAME}`,
@@ -30,9 +33,16 @@ export default function PrayerRequestDetailPage(props: PageProps) {
 async function PrayerRequestDetailContent({ params }: PageProps) {
   const session = await requireUser()
   const { id } = await params
-  const prayerRequest = await getReadablePrayerRequestById(id, {
-    viewerUserId: session.user.id,
-  })
+  let prayerRequest: Awaited<ReturnType<typeof getReadablePrayerRequestById>>
+  try {
+    prayerRequest = await getReadablePrayerRequestById(id, {
+      viewerUserId: session.user.id,
+    })
+  } catch (error) {
+    redirectIfTransientDb(error, `/encontrar/${id}`)
+    throw error
+  }
+  // paused/closed de terceiros e removidos → 404 controlado (não 500).
   if (!prayerRequest) notFound()
 
   const isOwnRequest = prayerRequest.viewerIsAuthor === true
@@ -60,7 +70,9 @@ async function PrayerRequestDetailContent({ params }: PageProps) {
                 <Badge tone="info">{prayerRequest.category.name}</Badge>
                 <span className="font-medium text-text-secondary">{prayerRequest.publicLabel}</span>
                 {isOwnRequest ? <Badge tone="neutral">Seu pedido</Badge> : null}
-                <Badge tone="neutral">{prayerRequest.status}</Badge>
+                <Badge tone={requestStatusLabel(prayerRequest.status).tone}>
+                  {requestStatusLabel(prayerRequest.status).text}
+                </Badge>
                 {prayerRequest.isSyntheticFixture ? (
                   <Badge tone="warning">fixture de teste</Badge>
                 ) : null}
@@ -111,7 +123,22 @@ async function PrayerRequestDetailContent({ params }: PageProps) {
               ) : null}
             </section>
 
-            {availability.canSubmit ? (
+            {isOwnRequest ? (
+              <div className="space-y-3 rounded-[var(--radius-lg)] border border-border bg-surface-sage-soft px-5 py-5">
+                <p className="text-sm leading-6 text-text-secondary">
+                  {!availability.canSubmit
+                    ? availability.message
+                    : "Este pedido foi publicado por você."}
+                </p>
+                <RequestLifecycleActions
+                  requestId={prayerRequest.id}
+                  status={prayerRequest.status}
+                />
+                <ButtonLink href="/account/oracoes-recebidas" variant="secondary" className="w-full">
+                  Orações recebidas
+                </ButtonLink>
+              </div>
+            ) : availability.canSubmit ? (
               <div className="space-y-2">
                 <ButtonLink
                   href={`/encontrar/${prayerRequest.id}/orar`}

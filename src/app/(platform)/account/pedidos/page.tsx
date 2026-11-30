@@ -8,6 +8,8 @@ import { EmptyState } from "@/components/ui/card"
 import { requireUser } from "@/lib/auth/session"
 import { PRODUCT_DISPLAY_NAME } from "@/lib/config/product"
 import { requestStatusLabel } from "@/lib/ui/request-status"
+import { RequestLifecycleActions } from "@/components/prayer/request-lifecycle-actions"
+import { DomainError } from "@/modules/intercession/errors"
 import { listOwnedPrayerRequests } from "@/modules/prayer-requests"
 
 export const metadata = {
@@ -30,10 +32,24 @@ export default function OwnedRequestsPage(props: PageProps) {
 async function OwnedRequestsContent({ searchParams }: PageProps) {
   const session = await requireUser()
   const params = await searchParams
-  const { items, nextCursor } = await listOwnedPrayerRequests({
-    authorId: session.user.id,
-    cursor: params.cursor || null,
-  })
+  let items: Awaited<ReturnType<typeof listOwnedPrayerRequests>>["items"] = []
+  let nextCursor: string | null = null
+  try {
+    const page = await listOwnedPrayerRequests({
+      authorId: session.user.id,
+      cursor: params.cursor || null,
+    })
+    items = page.items
+    nextCursor = page.nextCursor
+  } catch (error) {
+    if (!(error instanceof DomainError && error.code === "INVALID_CURSOR")) throw error
+    const page = await listOwnedPrayerRequests({
+      authorId: session.user.id,
+      cursor: null,
+    })
+    items = page.items
+    nextCursor = page.nextCursor
+  }
 
   const current = items.filter((i) => i.isCurrent)
   const past = items.filter((i) => !i.isCurrent)
@@ -114,10 +130,13 @@ function RequestGroup({
             const badge = requestStatusLabel(item.status)
             const created = new Date(item.createdAt)
             return (
-              <li key={item.id}>
+              <li
+                key={item.id}
+                className="rounded-[var(--radius-lg)] border border-border bg-surface px-5 py-4"
+              >
                 <Link
                   href={`/encontrar/${item.id}`}
-                  className="block rounded-[var(--radius-lg)] border border-border bg-surface px-5 py-4 transition hover:border-primary/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  className="block transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge tone={badge.tone}>{badge.text}</Badge>
@@ -137,6 +156,15 @@ function RequestGroup({
                     })}
                   </p>
                 </Link>
+                {item.isCurrent ? (
+                  <div className="mt-4 border-t border-border pt-4">
+                    <RequestLifecycleActions
+                      requestId={item.id}
+                      status={item.status}
+                      compact
+                    />
+                  </div>
+                ) : null}
               </li>
             )
           })}
