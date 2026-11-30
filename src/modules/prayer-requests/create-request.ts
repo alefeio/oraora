@@ -6,6 +6,8 @@ import {
   EligibilityRequiredError,
   PrayerNotAllowedError,
 } from "@/modules/intercession/errors"
+import { lockIntercessorUser } from "@/modules/reciprocity/eligibility"
+import { hasActiveOwnedPrayerRequest } from "./owned-requests"
 import { PUBLIC_IDENTITY_MODES, type PublicIdentityMode } from "./types"
 import { toPublicPrayerRequestDto } from "./public-dto"
 
@@ -114,6 +116,19 @@ export async function createPrayerRequest(input: CreatePrayerRequestInput) {
           userId: input.authorId,
         },
       })
+
+      // Serializa o autor: elegibilidade + invariante de um pedido aberto.
+      await lockIntercessorUser(tx, input.authorId)
+
+      // Invariante de produto: no máximo um pedido open/paused por usuário.
+      // (Constraint parcial no banco requer migration autorizada — reforço aqui.)
+      if (await hasActiveOwnedPrayerRequest(input.authorId, tx)) {
+        throw new DomainError(
+          "Você já tem um pedido em andamento. Acompanhe-o antes de publicar outro.",
+          "OPEN_REQUEST_EXISTS",
+          409,
+        )
+      }
 
       const open = await tx.requestEligibility.findFirst({
         where: { userId: input.authorId, status: "open" },
