@@ -106,7 +106,7 @@ describe.runIf(enabled)("SCRIPTURE-01 licensed verse catalog", () => {
   )
 
   it(
-    "insere 10+18, segunda execução 0+0, e dry-run pós-carga sem faltantes",
+    "insere 10+18, segunda execução 0+0 com igualdade exata, e detecta vínculo faltante/excedente",
     async () => {
       // Limpa só BLIVRE de testes anteriores (não mexe em reference_only).
       const existingBlivre = await prisma.scripturePassage.findMany({
@@ -132,6 +132,7 @@ describe.runIf(enabled)("SCRIPTURE-01 licensed verse catalog", () => {
       })
       const planBefore = await planLicensedBlivreInsert(prisma)
       expect(planBefore.blocked).toBe(false)
+      expect(planBefore.catalogExactComplete).toBe(false)
       expect(planBefore.wouldCreatePassages).toHaveLength(10)
       expect(planBefore.wouldCreateTopicLinks).toHaveLength(18)
 
@@ -144,10 +145,58 @@ describe.runIf(enabled)("SCRIPTURE-01 licensed verse catalog", () => {
       expect(second.passageTopicLinksCreated).toBe(0)
       expect(second.skippedExisting.passages).toBe(10)
       expect(second.skippedExisting.passageTopicLinks).toBe(18)
+      expect(second.plan.catalogExactComplete).toBe(true)
 
       const planAfter = await planLicensedBlivreInsert(prisma)
+      expect(planAfter.catalogExactComplete).toBe(true)
       expect(planAfter.wouldCreatePassages).toHaveLength(0)
       expect(planAfter.wouldCreateTopicLinks).toHaveLength(0)
+
+      // Vínculo faltante → plano incompleto (não é 0+0 válido).
+      const salmo = await prisma.scripturePassage.findFirstOrThrow({
+        where: {
+          translationCode: BLIVRE_EDITION.translationCode,
+          referenceLabel: "Salmo 23:1",
+        },
+      })
+      const gratidao = await prisma.scriptureTopic.findUniqueOrThrow({
+        where: { slug: "gratidao" },
+      })
+      await prisma.scripturePassageTopic.delete({
+        where: {
+          passageId_topicId: { passageId: salmo.id, topicId: gratidao.id },
+        },
+      })
+      const missingLinkPlan = await planLicensedBlivreInsert(prisma)
+      expect(missingLinkPlan.catalogExactComplete).toBe(false)
+      expect(missingLinkPlan.wouldCreateTopicLinks).toContainEqual({
+        referenceLabel: "Salmo 23:1",
+        topicSlug: "gratidao",
+      })
+      await prisma.scripturePassageTopic.create({
+        data: { passageId: salmo.id, topicId: gratidao.id },
+      })
+
+      // 19º vínculo BLIVRE indevido → bloqueia sem alterar/excluir automaticamente.
+      const familia = await prisma.scriptureTopic.findUniqueOrThrow({
+        where: { slug: "familia" },
+      })
+      await prisma.scripturePassageTopic.create({
+        data: { passageId: salmo.id, topicId: familia.id },
+      })
+      const extraPlan = await planLicensedBlivreInsert(prisma)
+      expect(extraPlan.blocked).toBe(true)
+      expect(extraPlan.extraTopicLinks.some((l) => l.topicSlug === "familia")).toBe(true)
+      expect(extraPlan.catalogExactComplete).toBe(false)
+      await expect(insertLicensedBlivrePassagesOnly(prisma)).rejects.toThrow(/BLOCKED/)
+      await prisma.scripturePassageTopic.delete({
+        where: {
+          passageId_topicId: { passageId: salmo.id, topicId: familia.id },
+        },
+      })
+
+      const restored = await planLicensedBlivreInsert(prisma)
+      expect(restored.catalogExactComplete).toBe(true)
 
       const afterRef = await prisma.scripturePassage.count({
         where: { licenseStatus: "reference_only" },

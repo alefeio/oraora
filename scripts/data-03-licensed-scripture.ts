@@ -7,7 +7,7 @@
  *   AUTHORIZE_DATA_03=1 npx tsx scripts/data-03-licensed-scripture.ts --preview --env-file=... --apply
  *
  * Dry-run e apply usam a mesma planLicensedBlivreInsert.
- * Apply Preview exige AUTHORIZE_DATA_03=1 + fingerprints canônicos.
+ * Apply Preview exige AUTHORIZE_DATA_03=1 + fingerprints canônicos distintos + fonte ZIP íntegra.
  */
 import { config as loadEnv } from "dotenv"
 
@@ -23,10 +23,15 @@ if (requirePreview) {
     process.env.PRISMA_DATABASE_URL?.trim() ||
     process.env.POSTGRES_URL?.trim() ||
     process.env.DATABASE_URL?.trim()
-  const pooled = process.env.DATABASE_URL_POOLED?.trim() || direct
-  if (!direct || !pooled || direct.includes("[SENSITIVE]") || pooled.includes("[SENSITIVE]")) {
+  const pooled = process.env.DATABASE_URL_POOLED?.trim()
+  if (!direct || direct.includes("[SENSITIVE]")) {
     throw new Error(
-      `Preview URLs inválidas. Use: vercel env pull ${previewFile} --environment preview`,
+      `Preview URL direta inválida. Use: vercel env pull ${previewFile} --environment preview`,
+    )
+  }
+  if (!pooled || pooled.includes("[SENSITIVE]")) {
+    throw new Error(
+      "BLOCKED: DATABASE_URL_POOLED ausente no Preview — sem fallback para a URL direta",
     )
   }
   process.env.DIRECT_URL = direct
@@ -42,17 +47,17 @@ if (requirePreview) {
 
 async function main() {
   const { assertDatabaseWriteAllowed, redactDatabaseTarget } = await import("../src/lib/db/guards")
-  const { fingerprintDatabaseUrl } = await import("../src/lib/db/write-target")
-  const { resolveDirectDatabaseUrl, resolveRuntimeDatabaseUrl } = await import(
-    "../src/lib/db/connection"
-  )
-  const { prisma } = await import("../src/lib/db/prisma")
   const {
+    fingerprintDatabaseUrl,
+    assertPreviewRoleFingerprints,
     PREVIEW_DIRECT_FINGERPRINT,
     PREVIEW_POOLED_FINGERPRINT,
     PREVIEW_STORE_ID,
     proveEffectivePrismaWriteTarget,
   } = await import("../src/lib/db/write-target")
+  const { resolveDirectDatabaseUrl, resolveRuntimeDatabaseUrl } = await import(
+    "../src/lib/db/connection"
+  )
   const { BLIVRE_EDITION } = await import("../src/modules/scripture/blivre-edition")
   const {
     expectedLicensedBlivreInsertCounts,
@@ -64,6 +69,7 @@ async function main() {
   )
   const {
     EXPECTED_PORBR2018_USFX_SHA256,
+    assertBlivreSourceReadyForRemoteApply,
     verifyLocalBlivrePackage,
   } = await import("../src/modules/scripture/source-verification")
 
@@ -82,13 +88,23 @@ async function main() {
     commercialUse: BLIVRE_EDITION.commercialUseAllowedWithAttribution,
   })
 
-  const sourceCheck = verifyLocalBlivrePackage()
-  console.info("source_package_check", sourceCheck)
-  if (sourceCheck.sha256Ok === false || sourceCheck.creditsOk === false || sourceCheck.textsOk === false) {
-    throw new Error("BLOCKED: verificação da fonte BLIVRE falhou")
+  // 1) Fonte — em Preview/apply remoto, antes de qualquer conexão.
+  const sourceCheck = requirePreview
+    ? assertBlivreSourceReadyForRemoteApply()
+    : verifyLocalBlivrePackage()
+  console.info("source_package_check", {
+    packagePresent: sourceCheck.packagePresent,
+    sha256Ok: sourceCheck.sha256Ok,
+    creditsOk: sourceCheck.creditsOk,
+    textsOk: sourceCheck.textsOk,
+    remoteApplyReady: sourceCheck.remoteApplyReady,
+    details: sourceCheck.details,
+  })
+  if (requirePreview && !sourceCheck.remoteApplyReady) {
+    throw new Error("BLOCKED: fonte BLIVRE não pronta para operação remota")
   }
 
-  // Fingerprints de URL (sem exibir URLs/credenciais) — antes da prova live.
+  // 2) Fingerprints de URL por papel — antes da conexão Prisma.
   const directResolved = resolveDirectDatabaseUrl()
   const runtimeResolved = resolveRuntimeDatabaseUrl()
   const directFp = fingerprintDatabaseUrl(directResolved.url)
@@ -101,25 +117,18 @@ async function main() {
     runtimeSource: runtimeResolved.name,
   })
   if (requirePreview) {
-    if (directFp.fingerprint !== PREVIEW_DIRECT_FINGERPRINT) {
-      throw new Error(
-        `BLOCKED: fingerprint direct ${directFp.fingerprint} ≠ ${PREVIEW_DIRECT_FINGERPRINT}`,
-      )
-    }
-    if (
-      runtimeFp.fingerprint !== PREVIEW_POOLED_FINGERPRINT &&
-      runtimeFp.fingerprint !== PREVIEW_DIRECT_FINGERPRINT
-    ) {
-      throw new Error(
-        `BLOCKED: fingerprint runtime ${runtimeFp.fingerprint} ≠ Preview canônico`,
-      )
-    }
+    assertPreviewRoleFingerprints({
+      directFingerprint: directFp.fingerprint,
+      runtimeFingerprint: runtimeFp.fingerprint,
+    })
   }
 
   if (apply) {
     const target = assertDatabaseWriteAllowed()
     console.info("guard_target", redactDatabaseTarget(target))
   }
+
+  const { prisma } = await import("../src/lib/db/prisma")
 
   const proof = await proveEffectivePrismaWriteTarget(prisma, {
     requirePreview,
@@ -134,15 +143,10 @@ async function main() {
     storeId: PREVIEW_STORE_ID,
   })
   if (requirePreview) {
-    if (proof.direct.fingerprint !== PREVIEW_DIRECT_FINGERPRINT) {
-      throw new Error("BLOCKED: prova live direct ≠ Preview")
-    }
-    if (
-      proof.runtime.fingerprint !== PREVIEW_POOLED_FINGERPRINT &&
-      proof.runtime.fingerprint !== PREVIEW_DIRECT_FINGERPRINT
-    ) {
-      throw new Error("BLOCKED: prova live runtime ≠ Preview")
-    }
+    assertPreviewRoleFingerprints({
+      directFingerprint: proof.direct.fingerprint,
+      runtimeFingerprint: proof.runtime.fingerprint,
+    })
   }
 
   const expected = expectedLicensedBlivreInsertCounts()
@@ -186,8 +190,11 @@ async function main() {
   console.info("plan", {
     blocked: plan.blocked,
     blockReasons: plan.blockReasons,
+    catalogExactComplete: plan.catalogExactComplete,
     missingTopics: plan.missingTopics,
     incompatible: plan.incompatibleExisting,
+    extraPassages: plan.extraPassages,
+    extraTopicLinks: plan.extraTopicLinks,
     wouldCreatePassages: plan.wouldCreatePassages.length,
     wouldReusePassages: plan.wouldReusePassages.length,
     wouldCreateTopicLinks: plan.wouldCreateTopicLinks.length,
@@ -204,6 +211,7 @@ async function main() {
     console.info("dry-run_ok", {
       wouldCreatePassages: plan.wouldCreatePassages.length,
       wouldCreateTopicLinks: plan.wouldCreateTopicLinks.length,
+      catalogExactComplete: plan.catalogExactComplete,
       preservesReferenceOnly: true,
       migrations: 0,
       writes: 0,
@@ -211,15 +219,11 @@ async function main() {
     return
   }
 
-  // Idempotente: carga já completa e idêntica.
-  if (
-    plan.wouldCreatePassages.length === 0 &&
-    plan.wouldCreateTopicLinks.length === 0
-  ) {
+  if (plan.catalogExactComplete) {
     console.info("apply_noop_idempotent", {
       passagesCreated: 0,
       passageTopicLinksCreated: 0,
-      reason: "carga BLIVRE completa e idêntica",
+      reason: "igualdade exata 10 passagens + 18 vínculos",
     })
     return
   }
@@ -228,11 +232,17 @@ async function main() {
     requirePreview,
     expectedPreviewFingerprints: [PREVIEW_DIRECT_FINGERPRINT, PREVIEW_POOLED_FINGERPRINT],
   })
+  if (requirePreview) {
+    assertPreviewRoleFingerprints({
+      directFingerprint: recheck.direct.fingerprint,
+      runtimeFingerprint: recheck.runtime.fingerprint,
+    })
+  }
   if (recheck.runtime.fingerprint !== proof.runtime.fingerprint) {
     throw new Error("BLOCKED: fingerprint mudou entre preflight e apply")
   }
-  if (requirePreview && recheck.direct.fingerprint !== PREVIEW_DIRECT_FINGERPRINT) {
-    throw new Error("BLOCKED: direct fingerprint divergiu no recheck")
+  if (recheck.direct.fingerprint !== proof.direct.fingerprint) {
+    throw new Error("BLOCKED: fingerprint direct mudou entre preflight e apply")
   }
 
   console.info("apply_plan_revalidated", {
@@ -269,15 +279,12 @@ async function main() {
   const planAfter = await planLicensedBlivreInsert(prisma)
   console.info("dry_run_after_apply", {
     blocked: planAfter.blocked,
+    catalogExactComplete: planAfter.catalogExactComplete,
     wouldCreatePassages: planAfter.wouldCreatePassages.length,
     wouldCreateTopicLinks: planAfter.wouldCreateTopicLinks.length,
   })
-  if (
-    planAfter.blocked ||
-    planAfter.wouldCreatePassages.length !== 0 ||
-    planAfter.wouldCreateTopicLinks.length !== 0
-  ) {
-    throw new Error("BLOCKED: dry-run pós-apply ainda reporta faltantes ou bloqueio")
+  if (!planAfter.catalogExactComplete || planAfter.blocked) {
+    throw new Error("BLOCKED: dry-run pós-apply sem igualdade exata 10+18")
   }
 }
 

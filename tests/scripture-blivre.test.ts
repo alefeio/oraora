@@ -58,12 +58,14 @@ describe("SCRIPTURE-01 BLIVRE edition", () => {
       expect(local.sha256Ok).toBe(true)
       expect(local.creditsOk).toBe(true)
       expect(local.textsOk).toBe(true)
+      expect(local.remoteApplyReady).toBe(true)
     } else {
       const credits = verifyBlivreEditionCredits(
         "Bíblia Livre Diego Santos Mario Sérgio Marco Teles fevereiro de 2018 Creative Commons Atribuição 3.0 Brasil",
       )
       expect(credits.ok).toBe(true)
       expect(verifyBlivrePassageTextsAgainstUsfx("").ok).toBe(false)
+      expect(local.remoteApplyReady).toBe(false)
     }
   })
 })

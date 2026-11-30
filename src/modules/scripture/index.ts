@@ -36,4 +36,6 @@ export {
   verifyBlivreEditionCredits,
   verifyBlivrePassageTextsAgainstUsfx,
   verifyLocalBlivrePackage,
+  evaluateBlivreSourceArtifacts,
+  assertBlivreSourceReadyForRemoteApply,
 } from "./source-verification"

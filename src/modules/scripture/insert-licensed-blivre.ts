@@ -15,6 +15,8 @@ export type BlivreCompatibilityIssue = {
     | "field_mismatch"
     | "inactive"
     | "unexpected_existing"
+    | "extra_passage"
+    | "extra_topic_link"
   detail: string
 }
 
@@ -22,10 +24,14 @@ export type InsertLicensedBlivrePlan = {
   expected: { passages: number; topics: number; passageTopicLinks: number }
   missingTopics: string[]
   incompatibleExisting: BlivreCompatibilityIssue[]
+  extraPassages: string[]
+  extraTopicLinks: Array<{ referenceLabel: string; topicSlug: string }>
   wouldCreatePassages: string[]
   wouldReusePassages: string[]
   wouldCreateTopicLinks: Array<{ referenceLabel: string; topicSlug: string }>
   wouldReuseTopicLinks: Array<{ referenceLabel: string; topicSlug: string }>
+  /** Igualdade exata 10+18, sem faltantes/excedentes/incompatíveis */
+  catalogExactComplete: boolean
   blocked: boolean
   blockReasons: string[]
 }
@@ -58,6 +64,10 @@ export function expectedLicensedBlivreInsertCounts() {
     passageTopicLinks: expected.passageTopicLinks,
     topics: expected.topics,
   }
+}
+
+function authorizedPairKey(referenceLabel: string, topicSlug: string) {
+  return `${referenceLabel}::${topicSlug}`
 }
 
 function passageMatchesSeed(
@@ -108,6 +118,11 @@ export async function planLicensedBlivreInsert(
 ): Promise<InsertLicensedBlivrePlan> {
   const seeds = getBlivreLicensedPassageSeeds()
   const expected = expectedCounts()
+  const authorizedLabels = new Set(seeds.map((s) => s.referenceLabel))
+  const authorizedPairs = new Set(
+    seeds.flatMap((s) => s.topics.map((topicSlug) => authorizedPairKey(s.referenceLabel, topicSlug))),
+  )
+
   const topics = await prisma.scriptureTopic.findMany({ select: { id: true, slug: true } })
   const topicBySlug = new Map(topics.map((t) => [t.slug, t]))
 
@@ -162,10 +177,7 @@ export async function planLicensedBlivreInsert(
         continue
       }
       if (!passageId) {
-        // Passagem ainda será criada (se não bloqueada): vínculo faltante.
-        if (!existing || !passageMatchesSeed(existing, seed)) {
-          wouldCreateTopicLinks.push({ referenceLabel: seed.referenceLabel, topicSlug })
-        }
+        wouldCreateTopicLinks.push({ referenceLabel: seed.referenceLabel, topicSlug })
         continue
       }
       const join = await prisma.scripturePassageTopic.findUnique({
@@ -181,6 +193,42 @@ export async function planLicensedBlivreInsert(
     }
   }
 
+  // Excedentes BLIVRE (não estão no catálogo autorizado).
+  const allBlivre = await prisma.scripturePassage.findMany({
+    where: { translationCode: BLIVRE_EDITION.translationCode },
+    select: {
+      id: true,
+      referenceLabel: true,
+      topicJoins: { include: { topic: { select: { slug: true } } } },
+    },
+  })
+  const extraPassages: string[] = []
+  const extraTopicLinks: Array<{ referenceLabel: string; topicSlug: string }> = []
+  for (const row of allBlivre) {
+    if (!authorizedLabels.has(row.referenceLabel)) {
+      extraPassages.push(row.referenceLabel)
+      incompatibleExisting.push({
+        referenceLabel: row.referenceLabel,
+        kind: "extra_passage",
+        detail: "passagem BLIVRE fora do catálogo autorizado",
+      })
+    }
+    for (const join of row.topicJoins) {
+      const key = authorizedPairKey(row.referenceLabel, join.topic.slug)
+      if (!authorizedPairs.has(key)) {
+        extraTopicLinks.push({
+          referenceLabel: row.referenceLabel,
+          topicSlug: join.topic.slug,
+        })
+        incompatibleExisting.push({
+          referenceLabel: row.referenceLabel,
+          kind: "extra_topic_link",
+          detail: `vínculo excedente ↔ ${join.topic.slug}`,
+        })
+      }
+    }
+  }
+
   const missingTopics = [...missingTopicSet].sort()
   const blockReasons: string[] = []
   if (missingTopics.length > 0) {
@@ -188,7 +236,7 @@ export async function planLicensedBlivreInsert(
   }
   if (incompatibleExisting.length > 0) {
     blockReasons.push(
-      `registros incompatíveis: ${incompatibleExisting
+      `registros incompatíveis/excedentes: ${incompatibleExisting
         .map((i) => `${i.referenceLabel}:${i.kind}`)
         .join(";")}`,
     )
@@ -199,65 +247,54 @@ export async function planLicensedBlivreInsert(
     )
   }
 
+  const catalogExactComplete =
+    blockReasons.length === 0 &&
+    wouldCreatePassages.length === 0 &&
+    wouldCreateTopicLinks.length === 0 &&
+    wouldReusePassages.length === expected.passages &&
+    wouldReuseTopicLinks.length === expected.passageTopicLinks &&
+    extraPassages.length === 0 &&
+    extraTopicLinks.length === 0
+
+  // Carga “0+0” só é válida com igualdade exata.
+  if (
+    wouldCreatePassages.length === 0 &&
+    wouldCreateTopicLinks.length === 0 &&
+    !catalogExactComplete
+  ) {
+    blockReasons.push(
+      `inventário BLIVRE não é igualdade exata 10+18 (reusePassages=${wouldReusePassages.length}, reuseLinks=${wouldReuseTopicLinks.length}, extras=${extraPassages.length}+${extraTopicLinks.length})`,
+    )
+  }
+
   return {
     expected,
-    missingTopics: [...new Set(missingTopics)].sort(),
+    missingTopics,
     incompatibleExisting,
+    extraPassages,
+    extraTopicLinks,
     wouldCreatePassages,
     wouldReusePassages,
     wouldCreateTopicLinks,
     wouldReuseTopicLinks,
+    catalogExactComplete:
+      blockReasons.length === 0 &&
+      wouldCreatePassages.length === 0 &&
+      wouldCreateTopicLinks.length === 0 &&
+      wouldReusePassages.length === expected.passages &&
+      wouldReuseTopicLinks.length === expected.passageTopicLinks &&
+      extraPassages.length === 0 &&
+      extraTopicLinks.length === 0,
     blocked: blockReasons.length > 0,
     blockReasons,
   }
 }
 
 async function assertFinalBlivreInventory(tx: DbClient): Promise<void> {
-  const seeds = getBlivreLicensedPassageSeeds()
-  const expected = expectedCounts()
-  const rows = await tx.scripturePassage.findMany({
-    where: { translationCode: BLIVRE_EDITION.translationCode },
-  })
-  if (rows.length !== expected.passages) {
+  const plan = await planLicensedBlivreInsert(tx)
+  if (!plan.catalogExactComplete || plan.blocked) {
     throw new Error(
-      `BLOCKED: inventário BLIVRE com ${rows.length} passagens; esperado ${expected.passages}`,
-    )
-  }
-  for (const seed of seeds) {
-    const row = rows.find((r) => r.referenceLabel === seed.referenceLabel)
-    if (!row) {
-      throw new Error(`BLOCKED: passagem BLIVRE ausente após insert: ${seed.referenceLabel}`)
-    }
-    const issue = passageMatchesSeed(row, seed)
-    if (issue) {
-      throw new Error(`BLOCKED: ${issue.referenceLabel} ${issue.detail}`)
-    }
-  }
-
-  const topics = await tx.scriptureTopic.findMany({ select: { id: true, slug: true } })
-  const topicBySlug = new Map(topics.map((t) => [t.slug, t]))
-  let linkCount = 0
-  for (const seed of seeds) {
-    const row = rows.find((r) => r.referenceLabel === seed.referenceLabel)!
-    for (const topicSlug of seed.topics) {
-      const topic = topicBySlug.get(topicSlug)
-      if (!topic) {
-        throw new Error(`BLOCKED: tópico ${topicSlug} ausente na asserção final`)
-      }
-      const join = await tx.scripturePassageTopic.findUnique({
-        where: { passageId_topicId: { passageId: row.id, topicId: topic.id } },
-      })
-      if (!join) {
-        throw new Error(
-          `BLOCKED: vínculo ausente ${seed.referenceLabel}↔${topicSlug} antes do commit`,
-        )
-      }
-      linkCount += 1
-    }
-  }
-  if (linkCount !== expected.passageTopicLinks) {
-    throw new Error(
-      `BLOCKED: ${linkCount} vínculos BLIVRE; esperado ${expected.passageTopicLinks}`,
+      `BLOCKED: inventário final não é igualdade exata 10+18 (${plan.blockReasons.join(" | ") || "incomplete"})`,
     )
   }
 }
@@ -284,11 +321,8 @@ export async function insertLicensedBlivrePassagesOnly(
     plan: outerPlan,
   }
 
-  // Idempotente completo: nada a fazer.
-  if (
-    outerPlan.wouldCreatePassages.length === 0 &&
-    outerPlan.wouldCreateTopicLinks.length === 0
-  ) {
+  // Idempotente completo: igualdade exata 10+18.
+  if (outerPlan.catalogExactComplete) {
     result.skippedExisting.passages = outerPlan.wouldReusePassages.length
     result.skippedExisting.passageTopicLinks = outerPlan.wouldReuseTopicLinks.length
     return result

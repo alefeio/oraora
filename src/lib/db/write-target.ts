@@ -12,6 +12,26 @@ export const PREVIEW_DIRECT_FINGERPRINT = "8b65e5eb92cad1c8"
 export const PREVIEW_POOLED_FINGERPRINT = "930a9c544cfa015d"
 export const PREVIEW_STORE_ID = "store_xYaw5J0xe3Gb9T89"
 
+/**
+ * Preview exige papéis distintos: direct = unpooled canônico, runtime = pooled canônico.
+ * Sem fallback pooled→direct.
+ */
+export function assertPreviewRoleFingerprints(input: {
+  directFingerprint: string
+  runtimeFingerprint: string
+}): void {
+  if (input.directFingerprint !== PREVIEW_DIRECT_FINGERPRINT) {
+    throw new Error(
+      `BLOCKED: fingerprint direct ${input.directFingerprint} ≠ ${PREVIEW_DIRECT_FINGERPRINT}`,
+    )
+  }
+  if (input.runtimeFingerprint !== PREVIEW_POOLED_FINGERPRINT) {
+    throw new Error(
+      `BLOCKED: fingerprint runtime/pooled ${input.runtimeFingerprint} ≠ ${PREVIEW_POOLED_FINGERPRINT}`,
+    )
+  }
+}
+
 export type DbUrlFingerprint = {
   fingerprint: string
   host: string
@@ -108,18 +128,17 @@ export async function proveEffectivePrismaWriteTarget(
     (runtimeFp.database === "intercessao_dev" || runtimeFp.database === "intercessao_test")
 
   if (options.requirePreview) {
-    if (!authorizedPreview) {
-      throw new Error(
-        `DATA-02: fingerprint runtime ${runtimeFp.fingerprint} não autorizado para Preview (esperado ${expected.join("|")}).`,
-      )
-    }
+    assertPreviewRoleFingerprints({
+      directFingerprint: directFp.fingerprint,
+      runtimeFingerprint: runtimeFp.fingerprint,
+    })
     if (directFp.local || runtimeFp.local) {
       throw new Error("DATA-02: Preview exigido, mas alvo local detectado.")
     }
     // Direct e runtime podem divergir (pooled vs unpooled), mas o live db deve ser o Preview.
     if (liveDatabase !== "postgres" && !liveDatabase.includes("preview")) {
       // Prisma Postgres Preview costuma usar database name "postgres" no path.
-      // Aceitamos desde que o fingerprint da URL de runtime seja o canônico.
+      // Aceitamos desde que os fingerprints de papel (direct/pooled) sejam canônicos.
     }
   }
 
