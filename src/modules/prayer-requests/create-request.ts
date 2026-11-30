@@ -7,6 +7,7 @@ import {
   PrayerNotAllowedError,
 } from "@/modules/intercession/errors"
 import { lockIntercessorUser } from "@/modules/reciprocity/eligibility"
+import { isActiveOwnedRequestUniqueViolation } from "./active-request-conflict"
 import { hasActiveOwnedPrayerRequest } from "./owned-requests"
 import { PUBLIC_IDENTITY_MODES, type PublicIdentityMode } from "./types"
 import { toPublicPrayerRequestDto } from "./public-dto"
@@ -121,7 +122,7 @@ export async function createPrayerRequest(input: CreatePrayerRequestInput) {
       await lockIntercessorUser(tx, input.authorId)
 
       // Invariante de produto: no máximo um pedido open/paused por usuário.
-      // (Constraint parcial no banco requer migration autorizada — reforço aqui.)
+      // Camada app + locks; DB-INVARIANT-01 reforça no PostgreSQL.
       if (await hasActiveOwnedPrayerRequest(input.authorId, tx)) {
         throw new DomainError(
           "Você já tem um pedido em andamento. Acompanhe-o antes de publicar outro.",
@@ -196,6 +197,15 @@ export async function createPrayerRequest(input: CreatePrayerRequestInput) {
       reused: false as const,
     }
   } catch (error) {
+    // Violação do índice parcial → 409 de domínio (TX já fez rollback; elegibilidade intacta).
+    if (isActiveOwnedRequestUniqueViolation(error)) {
+      throw new DomainError(
+        "Você já tem um pedido em andamento. Acompanhe-o antes de publicar outro.",
+        "OPEN_REQUEST_EXISTS",
+        409,
+      )
+    }
+
     const raced = await prisma.idempotencyRecord.findFirst({
       where: {
         scope: "prayer_request.create",

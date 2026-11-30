@@ -103,6 +103,8 @@ model PrayerRequest {
   @@index([status, contentVisibility, validPrayerCount, rankedAt])
   @@index([categoryId, status])
   @@index([authorId, createdAt])
+  /// DB-INVARIANT-01 (SQL-only): UNIQUE parcial prayer_request_one_active_per_author
+  /// ON ("authorId") WHERE status IN ('open','paused') AND "isSyntheticFixture" = false
   @@map("prayer_request")
 }
 
