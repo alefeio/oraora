@@ -23,10 +23,16 @@ import {
   writePrayerAttemptHandle,
   type ReconcileOutcome,
 } from "@/lib/prayer/attempt-recovery"
+import { ScriptureVersePreview } from "@/components/prayer/scripture-verse-preview"
 
 type Suggestion = {
   id: string
   referenceLabel: string
+  book?: string
+  chapter?: number | null
+  verseStart?: number | null
+  verseEnd?: number | null
+  translationCode?: string | null
   licenseStatus: string
   textBody: string | null
   topic: string | null
@@ -292,6 +298,7 @@ export function PrayerComposeForm({
   }
 
   const suggestionItems = suggestions.status === "ready" ? suggestions.items : []
+  const selectedPassage = suggestionItems.find((item) => item.id === passageId) ?? null
   const busy = pending || reconciling
 
   return (
@@ -318,7 +325,7 @@ export function PrayerComposeForm({
 
       <Field
         label="Palavra (opcional)"
-        hint="Apenas referências enquanto a licença do texto bíblico não estiver autorizada. O texto completo não é exibido."
+        hint="Escolha uma passagem relacionada a este pedido. O texto autorizado aparece abaixo."
         error={null}
       >
         <Select
@@ -364,6 +371,11 @@ export function PrayerComposeForm({
             Ainda não há referências vinculadas a esta categoria. Você pode enviar a oração sem
             selecionar uma passagem.
           </FormHint>
+        ) : null}
+        {selectedPassage ? (
+          <div className="mt-3">
+            <ScriptureVersePreview passage={selectedPassage} />
+          </div>
         ) : null}
       </Field>
 
