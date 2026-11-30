@@ -61,6 +61,8 @@ export function toPrayerDto(row: PrayerRow) {
           translationLabel: translationLabel(row.scripturePassage.translationCode),
           licenseStatus: row.scripturePassage.licenseStatus,
           textBody: resolveExposedScriptureText({
+            referenceLabel: row.scripturePassage.referenceLabel,
+            translationCode: row.scripturePassage.translationCode,
             licenseStatus: row.scripturePassage.licenseStatus,
             textBody: row.scripturePassage.textBody,
           }),

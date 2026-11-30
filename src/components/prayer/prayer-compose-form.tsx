@@ -36,6 +36,7 @@ type Suggestion = {
   licenseStatus: string
   textBody: string | null
   topic: string | null
+  historicalRecovery?: boolean
 }
 
 type SuggestionsState =
@@ -140,7 +141,10 @@ export function PrayerComposeForm({
 
   useEffect(() => {
     let cancelled = false
-    void fetch(`/api/v1/scripture/suggestions?category=${encodeURIComponent(categorySlug)}`)
+    const ensureId = restored?.scripturePassageId?.trim()
+    const params = new URLSearchParams({ category: categorySlug })
+    if (ensureId) params.set("ensurePassageId", ensureId)
+    void fetch(`/api/v1/scripture/suggestions?${params.toString()}`)
       .then(async (res) => {
         if (!res.ok) throw new Error("suggestions_failed")
         const data = (await res.json()) as { suggestions?: Suggestion[] }
@@ -153,7 +157,7 @@ export function PrayerComposeForm({
     return () => {
       cancelled = true
     }
-  }, [categorySlug])
+  }, [categorySlug, restored?.scripturePassageId])
 
   function persistAttempt(nextPassageId: string | null = passageId || null) {
     writePrayerAttemptHandle(accountUserId, {
@@ -358,6 +362,7 @@ export function PrayerComposeForm({
             <option key={item.id} value={item.id}>
               {item.referenceLabel}
               {item.topic ? ` · ${item.topic}` : ""}
+              {item.historicalRecovery ? " · seleção anterior" : ""}
             </option>
           ))}
         </Select>

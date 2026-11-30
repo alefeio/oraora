@@ -10,6 +10,7 @@ export type ScriptureVersePreviewPassage = {
   translationCode?: string | null
   licenseStatus: string
   textBody: string | null
+  historicalRecovery?: boolean
 }
 
 function formatLocation(passage: ScriptureVersePreviewPassage): string {
@@ -36,8 +37,12 @@ export function ScriptureVersePreview({
 }: {
   passage: ScriptureVersePreviewPassage
 }) {
-  const exposed =
-    canExposeScriptureText(passage.licenseStatus) && Boolean(passage.textBody?.trim())
+  const exposed = canExposeScriptureText({
+    referenceLabel: passage.referenceLabel,
+    translationCode: passage.translationCode,
+    licenseStatus: passage.licenseStatus,
+    textBody: passage.textBody,
+  })
   const translation = translationName(passage.translationCode)
 
   return (
@@ -48,6 +53,7 @@ export function ScriptureVersePreview({
       <p className="text-xs font-semibold tracking-wide text-text-secondary uppercase">
         {formatLocation(passage)}
         {translation ? ` · ${translation}` : ""}
+        {passage.historicalRecovery ? " · seleção anterior" : ""}
       </p>
       {exposed ? (
         <>
