@@ -1,9 +1,8 @@
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { createHash } from "node:crypto"
-import { execFileSync } from "node:child_process"
 import { BLIVRE_EDITION, BLIVRE_PASSAGE_TEXTS, getBlivreLicensedPassageSeeds } from "./blivre-edition"
+import { readZipUtf8EntryByBasename } from "./zip-read"
 
 export const EXPECTED_PORBR2018_USFX_SHA256 =
   "C123195C7988B85D3687E240D8872CF822EA76952E3F3DF11B86A7394996B8EE"
@@ -100,9 +99,12 @@ export function verifyBlivrePassageTextsAgainstUsfx(usfxXml: string): {
   return { ok: mismatches.length === 0, mismatches }
 }
 
-export function sha256File(filePath: string): string {
-  const buf = fs.readFileSync(filePath)
+export function sha256Bytes(buf: Buffer): string {
   return createHash("sha256").update(buf).digest("hex").toUpperCase()
+}
+
+export function sha256File(filePath: string): string {
+  return sha256Bytes(fs.readFileSync(filePath))
 }
 
 export type BlivrePackageCheck = {
@@ -116,7 +118,7 @@ export type BlivrePackageCheck = {
   remoteApplyReady: boolean
 }
 
-/** Avalia artefatos já carregados (testes / pós-extração do ZIP verificado). */
+/** Avalia artefatos já carregados (testes / pós-leitura do ZIP verificado). */
 export function evaluateBlivreSourceArtifacts(input: {
   packagePresent: boolean
   sha256Actual: string | null
@@ -183,55 +185,51 @@ export function evaluateBlivreSourceArtifacts(input: {
   }
 }
 
-function extractVerifiedZipArtifacts(zipPath: string): { coprHtml: string; usfxXml: string } {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "blivre-verify-"))
+/**
+ * Lê o ZIP em memória: o SHA-256 é calculado sobre os mesmos bytes
+ * dos quais copr.htm e porbr2018_usfx.xml são extraídos (sem tar).
+ */
+export function verifyBlivreZipBytes(zipBytes: Buffer): BlivrePackageCheck {
+  const sha256Actual = sha256Bytes(zipBytes)
+  if (sha256Actual !== EXPECTED_PORBR2018_USFX_SHA256) {
+    return evaluateBlivreSourceArtifacts({
+      packagePresent: true,
+      sha256Actual,
+      coprHtml: null,
+      usfxXml: null,
+    })
+  }
+
   try {
-    execFileSync("tar", ["-xf", zipPath, "-C", tmp], { stdio: ["ignore", "pipe", "pipe"] })
-    const candidates = {
-      copr: [
-        path.join(tmp, "copr.htm"),
-        path.join(tmp, "usfx", "copr.htm"),
-      ],
-      usfx: [
-        path.join(tmp, "porbr2018_usfx.xml"),
-        path.join(tmp, "usfx", "porbr2018_usfx.xml"),
-      ],
-    }
-    const coprPath = candidates.copr.find((p) => fs.existsSync(p))
-    const usfxPath = candidates.usfx.find((p) => fs.existsSync(p))
-    if (!coprPath || !usfxPath) {
-      // Busca recursiva leve
-      const walk = (dir: string, acc: string[] = []): string[] => {
-        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-          const full = path.join(dir, entry.name)
-          if (entry.isDirectory()) walk(full, acc)
-          else acc.push(full)
-        }
-        return acc
-      }
-      const files = walk(tmp)
-      const foundCopr = files.find((f) => path.basename(f).toLowerCase() === "copr.htm")
-      const foundUsfx = files.find((f) => path.basename(f).toLowerCase() === "porbr2018_usfx.xml")
-      if (!foundCopr || !foundUsfx) {
-        throw new Error("BLOCKED: ZIP verificado sem copr.htm ou porbr2018_usfx.xml")
-      }
-      return {
-        coprHtml: fs.readFileSync(foundCopr, "utf8"),
-        usfxXml: fs.readFileSync(foundUsfx, "utf8"),
-      }
-    }
+    const coprHtml = readZipUtf8EntryByBasename(zipBytes, "copr.htm")
+    const usfxXml = readZipUtf8EntryByBasename(zipBytes, "porbr2018_usfx.xml")
+    return evaluateBlivreSourceArtifacts({
+      packagePresent: true,
+      sha256Actual,
+      coprHtml,
+      usfxXml,
+    })
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
     return {
-      coprHtml: fs.readFileSync(coprPath, "utf8"),
-      usfxXml: fs.readFileSync(usfxPath, "utf8"),
+      packagePresent: true,
+      sha256Ok: true,
+      sha256Actual,
+      creditsOk: false,
+      textsOk: false,
+      details: [
+        "SHA-256 porbr2018_usfx.zip confere",
+        `falha ao ler entradas do ZIP: ${detail}`,
+        `edição registrada: ${BLIVRE_EDITION.editionCode} / ${BLIVRE_EDITION.licenseSpdx}`,
+      ],
+      remoteApplyReady: false,
     }
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true })
   }
 }
 
 /**
  * Verifica o pacote local.
- * Para apply remoto: exige ZIP presente e extrai XML/copr do próprio ZIP hasheado.
+ * Para apply remoto: exige ZIP presente e lê XML/copr dos mesmos bytes hasheados.
  */
 export function verifyLocalBlivrePackage(
   repoRoot = process.cwd(),
@@ -240,8 +238,8 @@ export function verifyLocalBlivrePackage(
   const zipPath = path.join(repoRoot, "tmp-blivre", "porbr2018_usfx.zip")
   const packagePresent = fs.existsSync(zipPath)
 
-  if (options.requireForRemoteApply) {
-    if (!packagePresent) {
+  if (!packagePresent) {
+    if (options.requireForRemoteApply) {
       return evaluateBlivreSourceArtifacts({
         packagePresent: false,
         sha256Actual: null,
@@ -249,26 +247,6 @@ export function verifyLocalBlivrePackage(
         usfxXml: null,
       })
     }
-    const sha256Actual = sha256File(zipPath)
-    if (sha256Actual !== EXPECTED_PORBR2018_USFX_SHA256) {
-      return evaluateBlivreSourceArtifacts({
-        packagePresent: true,
-        sha256Actual,
-        coprHtml: null,
-        usfxXml: null,
-      })
-    }
-    const extracted = extractVerifiedZipArtifacts(zipPath)
-    return evaluateBlivreSourceArtifacts({
-      packagePresent: true,
-      sha256Actual,
-      coprHtml: extracted.coprHtml,
-      usfxXml: extracted.usfxXml,
-    })
-  }
-
-  // Modo local/diagnóstico: ZIP opcional; se existir, valida a partir do ZIP.
-  if (!packagePresent) {
     const usfxPath = path.join(repoRoot, "tmp-blivre", "usfx", "porbr2018_usfx.xml")
     const coprPath = path.join(repoRoot, "tmp-blivre", "usfx", "copr.htm")
     return evaluateBlivreSourceArtifacts({
@@ -279,22 +257,8 @@ export function verifyLocalBlivrePackage(
     })
   }
 
-  const sha256Actual = sha256File(zipPath)
-  if (sha256Actual !== EXPECTED_PORBR2018_USFX_SHA256) {
-    return evaluateBlivreSourceArtifacts({
-      packagePresent: true,
-      sha256Actual,
-      coprHtml: null,
-      usfxXml: null,
-    })
-  }
-  const extracted = extractVerifiedZipArtifacts(zipPath)
-  return evaluateBlivreSourceArtifacts({
-    packagePresent: true,
-    sha256Actual,
-    coprHtml: extracted.coprHtml,
-    usfxXml: extracted.usfxXml,
-  })
+  const zipBytes = fs.readFileSync(zipPath)
+  return verifyBlivreZipBytes(zipBytes)
 }
 
 /** Interrompe apply remoto se fonte não estiver integralmente aprovada. */

@@ -36,6 +36,16 @@ export {
   verifyBlivreEditionCredits,
   verifyBlivrePassageTextsAgainstUsfx,
   verifyLocalBlivrePackage,
+  verifyBlivreZipBytes,
   evaluateBlivreSourceArtifacts,
   assertBlivreSourceReadyForRemoteApply,
 } from "./source-verification"
+export {
+  classifyData03Destinations,
+  assertData03Destinations,
+} from "./data-03-targets"
+export type {
+  Data03Mode,
+  Data03DestinationClassification,
+} from "./data-03-targets"
+export { readZipUtf8EntryByBasename, listZipEntryNames } from "./zip-read"

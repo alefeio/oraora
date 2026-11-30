@@ -48,16 +48,13 @@ if (requirePreview) {
 async function main() {
   const { assertDatabaseWriteAllowed, redactDatabaseTarget } = await import("../src/lib/db/guards")
   const {
-    fingerprintDatabaseUrl,
     assertPreviewRoleFingerprints,
     PREVIEW_DIRECT_FINGERPRINT,
     PREVIEW_POOLED_FINGERPRINT,
     PREVIEW_STORE_ID,
     proveEffectivePrismaWriteTarget,
   } = await import("../src/lib/db/write-target")
-  const { resolveDirectDatabaseUrl, resolveRuntimeDatabaseUrl } = await import(
-    "../src/lib/db/connection"
-  )
+  const { assertData03Destinations } = await import("../src/modules/scripture/data-03-targets")
   const { BLIVRE_EDITION } = await import("../src/modules/scripture/blivre-edition")
   const {
     expectedLicensedBlivreInsertCounts,
@@ -77,7 +74,8 @@ async function main() {
     throw new Error("BLOCKED: defina AUTHORIZE_DATA_03=1 para apply no Preview")
   }
 
-  console.info("mode", apply ? "apply" : "dry-run")
+  const mode = requirePreview ? "preview" : "local"
+  console.info("mode", apply ? "apply" : "dry-run", { destinationMode: mode })
   console.info("store_expected", PREVIEW_STORE_ID)
   console.info("edition", {
     name: BLIVRE_EDITION.name,
@@ -88,7 +86,7 @@ async function main() {
     commercialUse: BLIVRE_EDITION.commercialUseAllowedWithAttribution,
   })
 
-  // 1) Fonte — em Preview/apply remoto, antes de qualquer conexão.
+  // 1) Fonte — em Preview, antes de qualquer conexão.
   const sourceCheck = requirePreview
     ? assertBlivreSourceReadyForRemoteApply()
     : verifyLocalBlivrePackage()
@@ -104,24 +102,28 @@ async function main() {
     throw new Error("BLOCKED: fonte BLIVRE não pronta para operação remota")
   }
 
-  // 2) Fingerprints de URL por papel — antes da conexão Prisma.
-  const directResolved = resolveDirectDatabaseUrl()
-  const runtimeResolved = resolveRuntimeDatabaseUrl()
-  const directFp = fingerprintDatabaseUrl(directResolved.url)
-  const runtimeFp = fingerprintDatabaseUrl(runtimeResolved.url)
-  console.info("url_fingerprints_pre_connect", {
-    direct: directFp.fingerprint,
-    runtime: runtimeFp.fingerprint,
-    directHost: directFp.host,
-    runtimeHost: runtimeFp.host,
-    runtimeSource: runtimeResolved.name,
+  // 2) Destinos efetivos (direct + runtime) — antes de abrir o Prisma.
+  const destinations = assertData03Destinations(mode)
+  console.info("destinations_pre_prisma", {
+    mode: destinations.mode,
+    direct: {
+      fingerprint: destinations.direct.fingerprint,
+      host: destinations.direct.host,
+      database: destinations.direct.database,
+      local: destinations.direct.local,
+      authorizedLocal: destinations.direct.authorizedLocal,
+      source: destinations.direct.source,
+    },
+    runtime: {
+      fingerprint: destinations.runtime.fingerprint,
+      host: destinations.runtime.host,
+      database: destinations.runtime.database,
+      local: destinations.runtime.local,
+      authorizedLocal: destinations.runtime.authorizedLocal,
+      source: destinations.runtime.source,
+      pooledHint: destinations.runtime.pooledHint,
+    },
   })
-  if (requirePreview) {
-    assertPreviewRoleFingerprints({
-      directFingerprint: directFp.fingerprint,
-      runtimeFingerprint: runtimeFp.fingerprint,
-    })
-  }
 
   if (apply) {
     const target = assertDatabaseWriteAllowed()
@@ -147,6 +149,8 @@ async function main() {
       directFingerprint: proof.direct.fingerprint,
       runtimeFingerprint: proof.runtime.fingerprint,
     })
+  } else if (!proof.authorizedLocal) {
+    throw new Error("BLOCKED: prova live não autorizou destino local")
   }
 
   const expected = expectedLicensedBlivreInsertCounts()
