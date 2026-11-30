@@ -4,6 +4,9 @@
  *
  * Inclui a mensagem real observada em Preview (UI-06.1A):
  * `timeout exceeded when trying to connect` (pg connectionTimeoutMillis).
+ *
+ * UI-06.1B: relógio de duração padrão é `performance.now()` (compatível com
+ * cacheComponents / prerender). Timestamps de negócio continuam em `Date`/`new Date()`.
  */
 
 function collectErrorTexts(error: unknown, depth = 0): string[] {
@@ -29,7 +32,6 @@ function collectErrorTexts(error: unknown, depth = 0): string[] {
       texts.push(String(record.code))
     }
     if (record.cause) texts.push(...collectErrorTexts(record.cause, depth + 1))
-    // Better Auth / Prisma às vezes encapsulam em `error` ou `errors`.
     if (record.error) texts.push(...collectErrorTexts(record.error, depth + 1))
   }
 
@@ -46,9 +48,9 @@ const TRANSIENT_PATTERNS: RegExp[] = [
   /ETIMEDOUT/i,
   /ECONNREFUSED/i,
   /budget_exhausted/i,
-  /P1001/, // Prisma: can't reach database server
-  /P1002/, // Prisma: database server timed out
-  /P1017/, // Prisma: server closed the connection
+  /P1001/,
+  /P1002/,
+  /P1017/,
 ]
 
 export function isTransientPrismaPostgresError(error: unknown): boolean {
@@ -56,6 +58,14 @@ export function isTransientPrismaPostgresError(error: unknown): boolean {
   if (texts.length === 0) return false
   const haystack = texts.join("\n")
   return TRANSIENT_PATTERNS.some((pattern) => pattern.test(haystack))
+}
+
+/**
+ * Relógio monotônico para orçamentos/duração.
+ * Não usar para timestamps de negócio ou saída renderizada.
+ */
+export function monotonicNow(): number {
+  return performance.now()
 }
 
 export type TransientRetryOptions = {
@@ -70,6 +80,7 @@ export type TransientRetryOptions = {
    */
   attemptTimeoutMs?: number
   sleep?: (ms: number) => Promise<void>
+  /** Relógio injetável (testes). Padrão: performance.now. */
   now?: () => number
   /**
    * Chamado quando a operação original resolve depois do timeout do race.
@@ -82,10 +93,10 @@ export type TransientRetryOptions = {
 
 /**
  * Orçamento de conexão serverless: cabe sob maxDuration da reconciliação (20s)
- * e das rotas de oração/health (25s), deixando margem para auth + consultas + TX.
+ * e das rotas de oração (25s). Health usa probe dedicado com teto próprio.
  *
- * Evidência UI-06.1A: a falha era classificador incompleto (sem retry), não orçamento
- * insuficiente. Mantém 8s; connectionTimeout do pool permanece ≤ attemptTimeout.
+ * Retry de conexão vive só no pool.connect — evitar segundo envelope em getSession
+ * (amplificação 3×3 → risco de FUNCTION_INVOCATION_TIMEOUT).
  */
 export const SERVERLESS_CONNECT_RETRY: Required<
   Pick<TransientRetryOptions, "budgetMs" | "delayMs" | "maxAttempts" | "attemptTimeoutMs">
@@ -104,6 +115,19 @@ export const LOCAL_CONNECT_RETRY: Required<
   delayMs: 500,
   maxAttempts: 4,
   attemptTimeoutMs: 4_000,
+}
+
+/**
+ * Probe de saúde: uma tentativa curta, sem esgotar o orçamento completo do pool.
+ * Garante resposta controlada (503) antes de FUNCTION_INVOCATION_TIMEOUT.
+ */
+export const HEALTH_PROBE: Required<
+  Pick<TransientRetryOptions, "budgetMs" | "delayMs" | "maxAttempts" | "attemptTimeoutMs">
+> = {
+  budgetMs: 2_500,
+  delayMs: 0,
+  maxAttempts: 1,
+  attemptTimeoutMs: 2_500,
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -130,7 +154,7 @@ export async function withAttemptDeadline<T>(
 ): Promise<T> {
   if (timeoutMs <= 0) throw new BudgetTimeoutError(timeoutMs)
 
-  const now = options.now ?? Date.now
+  const now = options.now ?? monotonicNow
   let winner: "pending" | "operation" | "timeout" = "pending"
   let timer: ReturnType<typeof setTimeout> | undefined
   const started = now()
@@ -140,7 +164,6 @@ export async function withAttemptDeadline<T>(
     .then((value) => {
       if (winner === "timeout") {
         options.onLateResult?.(value)
-        // Mantém a promise rejeitada para não “ganhar” de novo após cleanup.
         throw new BudgetTimeoutError(0)
       }
       winner = "operation"
@@ -148,7 +171,6 @@ export async function withAttemptDeadline<T>(
     })
     .catch((error: unknown) => {
       if (winner === "timeout") {
-        // Erro tardio: engole para evitar unhandledRejection após timeout.
         return undefined as never
       }
       throw error
@@ -177,8 +199,8 @@ function redactDatabaseMessage(message: string) {
 /**
  * Repete operações de conexão/consulta quando o upstream Prisma Postgres está frio.
  * Erros permanentes são relançados imediatamente.
- * Cada tentativa é limitada ao tempo restante do orçamento (e a attemptTimeoutMs).
  * Não usar em transações de escrita já iniciadas.
+ * Não empilhar sobre outro withTransientDbRetry da mesma cadeia (ex.: getSession).
  */
 export async function withTransientDbRetry<T>(
   operation: () => Promise<T>,
@@ -189,7 +211,7 @@ export async function withTransientDbRetry<T>(
   const maxAttempts = options.maxAttempts ?? LOCAL_CONNECT_RETRY.maxAttempts
   const attemptTimeoutMs = options.attemptTimeoutMs ?? LOCAL_CONNECT_RETRY.attemptTimeoutMs
   const sleep = options.sleep ?? defaultSleep
-  const now = options.now ?? Date.now
+  const now = options.now ?? monotonicNow
   const deadline = now() + budgetMs
   const probeLabel = options.probeLabel ?? "db_op"
 
@@ -223,10 +245,9 @@ export async function withTransientDbRetry<T>(
         probe: probeLabel,
         attempt,
         waitMs: wait,
-        remainingBudgetMs: remainingAfter,
-        attemptCapMs: attemptCap,
+        remainingBudgetMs: Math.round(remainingAfter),
+        attemptCapMs: Math.round(attemptCap),
         errorName: error instanceof Error ? error.name : "Error",
-        // Mensagem sanitizada — sem URL/credencial; útil para correlacionar UI-06.1A.
         errorHint: message.slice(0, 120),
       })
       await sleep(wait)

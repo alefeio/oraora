@@ -4,11 +4,7 @@ import { auth } from "@/lib/auth/auth"
 import { isAdminRole } from "@/lib/auth/policy"
 import { failure } from "@/lib/api/http"
 import { prisma } from "@/lib/db/prisma"
-import {
-  isTransientPrismaPostgresError,
-  SERVERLESS_CONNECT_RETRY,
-  withTransientDbRetry,
-} from "@/lib/db/transient"
+import { isTransientPrismaPostgresError } from "@/lib/db/transient"
 
 export class SessionStoreUnavailableError extends Error {
   readonly code = "SESSION_STORE_UNAVAILABLE"
@@ -24,39 +20,28 @@ export type SessionReadResult =
   | { status: "anonymous" }
   | { status: "unavailable"; cause: unknown }
 
-function isVercelRuntime() {
-  return Boolean(process.env.VERCEL || process.env.VERCEL_ENV)
-}
-
 /**
  * Lê a sessão distinguindo ausência válida de indisponibilidade do banco.
  * Não interpreta falha transitória de DB como logout.
  * Sem cache compartilhado entre usuários.
+ *
+ * UI-06.1B: sem withTransientDbRetry externo — o retry de conexão já ocorre em
+ * pool.connect. Envelope duplo amplificava tentativas e podia estourar a função.
  */
 export async function resolveSession(): Promise<SessionReadResult> {
+  // Marca o segmento como request-bound antes de qualquer I/O de sessão.
   const requestHeaders = await headers()
-  const retry = isVercelRuntime()
-    ? SERVERLESS_CONNECT_RETRY
-    : { budgetMs: 6_000, delayMs: 300, maxAttempts: 3, attemptTimeoutMs: 2_500 }
 
   try {
-    const session = await withTransientDbRetry(
-      () =>
-        auth.api.getSession({
-          headers: requestHeaders,
-        }),
-      {
-        ...retry,
-        probeLabel: "auth.getSession",
-      },
-    )
+    const session = await auth.api.getSession({
+      headers: requestHeaders,
+    })
     if (!session) return { status: "anonymous" }
     return { status: "authenticated", session }
   } catch (error) {
     if (isTransientPrismaPostgresError(error)) {
       console.error("session_store_unavailable", {
         name: error instanceof Error ? error.name : "Error",
-        // Sem userId / cookie / token.
         hint: error instanceof Error ? error.message.slice(0, 120) : "unknown",
       })
       return { status: "unavailable", cause: error }

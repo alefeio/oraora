@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest"
 import {
   BudgetTimeoutError,
+  HEALTH_PROBE,
   isTransientPrismaPostgresError,
   LOCAL_CONNECT_RETRY,
+  monotonicNow,
   SERVERLESS_CONNECT_RETRY,
   withAttemptDeadline,
   withTransientDbRetry,
@@ -55,6 +57,21 @@ describe("retry budgets", () => {
     )
     expect(SERVERLESS_CONNECT_RETRY.budgetMs + 5_000).toBeLessThanOrEqual(20_000)
     expect(LOCAL_CONNECT_RETRY.budgetMs).toBeLessThanOrEqual(12_000)
+  })
+
+  it("health probe fica abaixo do maxDuration da rota (10s) e do orçamento de connect", () => {
+    expect(HEALTH_PROBE.budgetMs).toBeLessThanOrEqual(2_500)
+    expect(HEALTH_PROBE.maxAttempts).toBe(1)
+    expect(HEALTH_PROBE.budgetMs).toBeLessThan(SERVERLESS_CONNECT_RETRY.budgetMs)
+    expect(HEALTH_PROBE.budgetMs + 2_000).toBeLessThanOrEqual(10_000)
+  })
+
+  it("relógio padrão de duração é monotônico (performance.now)", () => {
+    const a = monotonicNow()
+    const b = monotonicNow()
+    expect(b).toBeGreaterThanOrEqual(a)
+    // Não usa Date.now — valor absoluto de epoch seria >> 1e12
+    expect(a).toBeLessThan(1e12)
   })
 })
 

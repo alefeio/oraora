@@ -3,15 +3,22 @@ import { config as loadEnv } from "dotenv"
 import { Pool, type PoolClient, type PoolConfig } from "pg"
 import { normalizePostgresSslMode, resolveRuntimeDatabaseUrl } from "./connection"
 import {
+  HEALTH_PROBE,
   LOCAL_CONNECT_RETRY,
   SERVERLESS_CONNECT_RETRY,
+  isTransientPrismaPostgresError,
+  monotonicNow,
+  withAttemptDeadline,
   withTransientDbRetry,
 } from "./transient"
 
 loadEnv({ path: ".env.local", quiet: true })
 loadEnv({ path: ".env", quiet: true })
 
-const globalForPool = globalThis as unknown as { intercessaoPgPool?: Pool }
+const globalForPool = globalThis as unknown as {
+  intercessaoPgPool?: Pool
+  intercessaoRawConnect?: () => Promise<PoolClient>
+}
 
 function redactDatabaseMessage(message: string) {
   return message.replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted-url]")
@@ -38,11 +45,12 @@ function releaseLateClient(client: PoolClient) {
 }
 
 function installTransientConnectRetry(pool: Pool, onVercel: boolean) {
-  const originalConnect = pool.connect.bind(pool)
+  const originalConnect = pool.connect.bind(pool) as () => Promise<PoolClient>
+  globalForPool.intercessaoRawConnect = originalConnect
   const retryOptions = onVercel ? SERVERLESS_CONNECT_RETRY : LOCAL_CONNECT_RETRY
 
   async function connectWithRetry(): Promise<PoolClient> {
-    return withTransientDbRetry(() => originalConnect() as Promise<PoolClient>, {
+    return withTransientDbRetry(() => originalConnect(), {
       ...retryOptions,
       probeLabel: "pool.connect",
       onLateResult: (value) => {
@@ -51,7 +59,8 @@ function installTransientConnectRetry(pool: Pool, onVercel: boolean) {
     }).catch((error: unknown) => {
       console.error("pool_connect_exhausted", {
         name: error instanceof Error ? error.name : "Error",
-        message: error instanceof Error ? redactDatabaseMessage(error.message).slice(0, 160) : "unknown",
+        message:
+          error instanceof Error ? redactDatabaseMessage(error.message).slice(0, 160) : "unknown",
         pool: poolSnapshot(pool),
       })
       throw error
@@ -86,10 +95,8 @@ function createPool() {
   const onVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV)
   const config: PoolConfig = {
     connectionString: normalizePostgresSslMode(resolveRuntimeDatabaseUrl().url),
-    // Serverless: poucas conexões; idle curto evita soquetes mortos após idle-close do Prisma Postgres.
     max: onVercel ? 3 : 10,
     idleTimeoutMillis: onVercel ? 1_000 : 30_000,
-    // Connect ≤ attemptTimeoutMs (3.5s) para falhar cedo e permitir retry no orçamento de 8s.
     connectionTimeoutMillis: onVercel ? 3_000 : 5_000,
     allowExitOnIdle: !onVercel,
   }
@@ -107,7 +114,6 @@ function createPool() {
 
   installTransientConnectRetry(pool, onVercel)
 
-  // attachDatabasePool é específico do runtime Vercel; em testes locais atrapalha o ciclo de vida do pool.
   if (onVercel) {
     attachDatabasePool(pool)
   }
@@ -123,4 +129,52 @@ if (process.env.NODE_ENV !== "production") {
 /** Snapshot sanitizado para diagnóstico (sem connection string). */
 export function getPoolDiagnostics() {
   return poolSnapshot(pool)
+}
+
+export type DatabaseProbeResult =
+  | { ok: true }
+  | { ok: false; transient: boolean; reason: string }
+
+/**
+ * Probe de saúde sem o retry completo do pool.connect.
+ * Uma conexão raw + SELECT 1 sob teto curto → 503 controlado, não 504.
+ */
+export async function probeDatabase(
+  timeoutMs: number = HEALTH_PROBE.attemptTimeoutMs,
+): Promise<DatabaseProbeResult> {
+  const rawConnect = globalForPool.intercessaoRawConnect
+  if (!rawConnect) {
+    return { ok: false, transient: true, reason: "raw_connect_unavailable" }
+  }
+
+  try {
+    await withAttemptDeadline(
+      async () => {
+        const client = await withAttemptDeadline(() => rawConnect(), Math.max(500, timeoutMs - 400), {
+          now: monotonicNow,
+          onLateResult: (late) => releaseLateClient(late),
+        })
+        try {
+          await client.query("SELECT 1")
+        } finally {
+          client.release()
+        }
+      },
+      timeoutMs,
+      { now: monotonicNow },
+    )
+    return { ok: true }
+  } catch (error) {
+    const transient = isTransientPrismaPostgresError(error)
+    console.error("database_probe_failed", {
+      transient,
+      name: error instanceof Error ? error.name : "Error",
+      pool: poolSnapshot(pool),
+    })
+    return {
+      ok: false,
+      transient,
+      reason: error instanceof Error ? error.name : "probe_failed",
+    }
+  }
 }

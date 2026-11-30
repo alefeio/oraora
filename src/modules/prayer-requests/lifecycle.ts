@@ -66,7 +66,6 @@ export async function transitionOwnedPrayerRequest(input: TransitionOwnedPrayerR
     )
   }
 
-  // Idempotência: já no estado alvo.
   if (existing.status === rule.to) {
     return {
       prayerRequest: toPublicPrayerRequestDto(existing, { viewerUserId: input.actorUserId }),
@@ -88,11 +87,52 @@ export async function transitionOwnedPrayerRequest(input: TransitionOwnedPrayerR
       await lockIntercessorUser(tx, input.actorUserId)
       await lockPrayerRequest(tx, input.requestId)
 
+      // Revalidação sob lock: conta suspensa após a leitura pré-TX.
+      const lockedActor = await tx.user.findUnique({
+        where: { id: input.actorUserId },
+        select: { banned: true },
+      })
+      if (!lockedActor || lockedActor.banned) {
+        throw new PrayerNotAllowedError("Conta indisponível.", "ACCOUNT_SUSPENDED")
+      }
+
+      const lockedRequest = await tx.prayerRequest.findUniqueOrThrow({
+        where: { id: input.requestId },
+      })
+      if (lockedRequest.authorId !== input.actorUserId) {
+        throw new PrayerNotAllowedError("Você não pode alterar este pedido.", "NOT_REQUEST_OWNER")
+      }
+      if (lockedRequest.status === "removed") {
+        throw new PrayerNotAllowedError(
+          "Este pedido foi retirado e não pode ser alterado.",
+          "REQUEST_REMOVED",
+        )
+      }
+      if (lockedRequest.status === rule.to) {
+        return { reused: true as const, rowId: lockedRequest.id, fromStatus: lockedRequest.status }
+      }
+      if (lockedRequest.status === "closed" && input.action !== "close") {
+        throw new DomainError(
+          "Pedido encerrado não pode ser reaberto.",
+          "REQUEST_ALREADY_CLOSED",
+          409,
+        )
+      }
+      if (!rule.from.includes(lockedRequest.status)) {
+        throw new DomainError(
+          `Transição ${lockedRequest.status} → ${rule.to} não permitida.`,
+          "INVALID_STATUS_TRANSITION",
+          409,
+        )
+      }
+
+      const fromStatus = lockedRequest.status
+
       const won = await tx.prayerRequest.updateMany({
         where: {
           id: input.requestId,
           authorId: input.actorUserId,
-          status: { in: rule.from },
+          status: fromStatus,
           isSyntheticFixture: false,
         },
         data: { status: rule.to },
@@ -103,20 +143,7 @@ export async function transitionOwnedPrayerRequest(input: TransitionOwnedPrayerR
           where: { id: input.requestId },
         })
         if (current.status === rule.to && current.authorId === input.actorUserId) {
-          return { reused: true as const, rowId: current.id }
-        }
-        if (current.status === "removed") {
-          throw new PrayerNotAllowedError(
-            "Este pedido foi retirado e não pode ser alterado.",
-            "REQUEST_REMOVED",
-          )
-        }
-        if (current.status === "closed" && input.action !== "close") {
-          throw new DomainError(
-            "Pedido encerrado não pode ser reaberto.",
-            "REQUEST_ALREADY_CLOSED",
-            409,
-          )
+          return { reused: true as const, rowId: current.id, fromStatus: current.status }
         }
         throw new DomainError(
           `Transição ${current.status} → ${rule.to} não permitida.`,
@@ -133,14 +160,15 @@ export async function transitionOwnedPrayerRequest(input: TransitionOwnedPrayerR
           subjectType: "prayer_request",
           subjectId: input.requestId,
           metadata: {
-            from: existing.status,
+            // Estado anterior real sob lock (não a leitura pré-TX).
+            from: fromStatus,
             to: rule.to,
           },
         },
         tx,
       )
 
-      return { reused: false as const, rowId: input.requestId }
+      return { reused: false as const, rowId: input.requestId, fromStatus }
     })
 
     const row = await prisma.prayerRequest.findUniqueOrThrow({

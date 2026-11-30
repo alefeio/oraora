@@ -418,4 +418,72 @@ describe.runIf(enabled)("request lifecycle UI-06.1", () => {
     },
     dbTestTimeout,
   )
+
+  it(
+    "concorrência retomada×publicação; auditoria registra from real; ban sob lock",
+    async () => {
+      const owner = await createDbTestUser("Lifecycle Resume Race")
+      const created = await publishOwnedRequest(owner.id, categoryId)
+      const requestId = created.prayerRequest.id
+
+      await transitionOwnedPrayerRequest({
+        requestId,
+        actorUserId: owner.id,
+        action: "pause",
+      })
+
+      // Nova elegibilidade enquanto pausado (ainda conta como ativo).
+      const seedOwner = await createDbTestUser("Lifecycle Resume Seed")
+      const seed = await createDbTestRequest(seedOwner.id, categoryId)
+      await submitPrayer({
+        intercessorId: owner.id,
+        requestId: seed.id,
+        body: "Intercessão legítima para testar corrida entre retomada e publicação.",
+        idempotencyKey: `life_rr_${randomUUID().slice(0, 12)}`,
+      })
+
+      const [resumeResult, publishResult] = await Promise.allSettled([
+        transitionOwnedPrayerRequest({
+          requestId,
+          actorUserId: owner.id,
+          action: "resume",
+        }),
+        createPrayerRequest({
+          authorId: owner.id,
+          categoryId,
+          title: "Não deve publicar sob pedido ativo",
+          story: "Corrida retomada vs publicação",
+          prayerNeed: "Bloqueado",
+          publicIdentityMode: "anonymous",
+          publicLabel: "Anônimo",
+          idempotencyKey: `life_rr_pub_${randomUUID().slice(0, 12)}`,
+        }),
+      ])
+
+      expect(resumeResult.status).toBe("fulfilled")
+      if (publishResult.status === "fulfilled") {
+        throw new Error("publicação não deveria vencer com pedido ativo")
+      }
+      expect(publishResult.reason).toMatchObject({ code: "OPEN_REQUEST_EXISTS", status: 409 })
+
+      const audit = await prisma.auditEvent.findFirst({
+        where: { action: "prayer_request.resumed", subjectId: requestId },
+        orderBy: { createdAt: "desc" },
+      })
+      const meta = audit?.metadata as { from?: string; to?: string } | null
+      expect(meta?.from).toBe("paused")
+      expect(meta?.to).toBe("open")
+
+      await prisma.user.update({ where: { id: owner.id }, data: { banned: true } })
+      await expect(
+        transitionOwnedPrayerRequest({
+          requestId,
+          actorUserId: owner.id,
+          action: "pause",
+        }),
+      ).rejects.toMatchObject({ code: "ACCOUNT_SUSPENDED" })
+    },
+    dbTestTimeout,
+  )
 })
+
