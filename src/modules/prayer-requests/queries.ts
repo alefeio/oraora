@@ -103,9 +103,12 @@ export async function getReadablePrayerRequestById(
   }
   if (row.contentVisibility !== "authenticated") return null
   if (!isReadableStatus(row.status)) return null
-  if (!row.category.active && row.status === "open") {
-    // categoria inativa: ainda permite leitura direta de pedido já conhecido? Spec: restricted/removed blocked.
-    // Mantém leitura se status legível e visibility authenticated.
+
+  // paused/closed: apenas o titular (histórico privado). Terceiros não acessam só com o id.
+  if (row.status === "paused" || row.status === "closed") {
+    if (!options?.viewerUserId || options.viewerUserId !== row.authorId) {
+      return null
+    }
   }
 
   const policyRow = await getActivePolicy("feed")

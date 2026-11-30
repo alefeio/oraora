@@ -16,6 +16,11 @@ export {
 } from "./owned-requests"
 export type { OwnedPrayerRequestItem } from "./owned-requests"
 export {
+  transitionOwnedPrayerRequest,
+  requestAcceptsPrayers,
+} from "./lifecycle"
+export type { RequestLifecycleAction, TransitionOwnedPrayerRequestInput } from "./lifecycle"
+export {
   listActiveCategories,
   listFeedPrayerRequests,
   listFeedWithFilterCategories,

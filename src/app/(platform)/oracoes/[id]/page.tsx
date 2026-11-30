@@ -8,8 +8,10 @@ import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { requireUser } from "@/lib/auth/session"
 import { prisma } from "@/lib/db/prisma"
+import { resolveJourneyNextAction } from "@/modules/account"
 import { getPrayerReadAccess } from "@/modules/intercession/authorization"
 import { toPrayerDto } from "@/modules/intercession"
+import { findCurrentOwnedPrayerRequest } from "@/modules/prayer-requests"
 import { getRequestEligibilitySnapshot } from "@/modules/reciprocity"
 import { PRODUCT_DISPLAY_NAME } from "@/lib/config/product"
 
@@ -50,12 +52,22 @@ async function PrayerStatusContent({ params }: PageProps) {
   if (access !== "allowed") notFound()
 
   const dto = toPrayerDto(prayer)
-  const eligibility = await getRequestEligibilitySnapshot(session.user.id)
+  const [eligibility, currentRequest] = await Promise.all([
+    getRequestEligibilitySnapshot(session.user.id),
+    findCurrentOwnedPrayerRequest(session.user.id),
+  ])
+  const nextAction = resolveJourneyNextAction({
+    hasCurrentRequest: Boolean(currentRequest),
+    eligibilityStatus: eligibility.status,
+    canPublish: eligibility.canPublish,
+    eligibilityMessage: eligibility.message,
+  })
   const outcome = dto.validation?.outcome ?? "pending"
   const isFlagged = outcome === "pending" || outcome === "manual_review"
   const isAccepted = outcome === "accepted"
   const isRejected = outcome === "rejected"
   const isIntercessor = prayer.intercessorId === actor.id
+  const showPublishCta = isIntercessor && isAccepted && nextAction.kind === "publish"
 
   return (
     <>
@@ -157,22 +169,24 @@ async function PrayerStatusContent({ params }: PageProps) {
         </Card>
 
         <section className="space-y-4">
-          {isIntercessor && isAccepted && eligibility.canPublish ? (
+          {showPublishCta ? (
             <div className="space-y-3">
-              <p className="text-sm leading-6 text-text-secondary">
-                Agora também podemos orar por você.
-              </p>
-              <ButtonLink href="/pedir" size="lg">
-                Compartilhar meu pedido
+              <p className="text-sm leading-6 text-text-secondary">{nextAction.message}</p>
+              <ButtonLink href={nextAction.href} size="lg">
+                {nextAction.label}
               </ButtonLink>
             </div>
           ) : null}
 
-          {isIntercessor && isAccepted && !eligibility.canPublish ? (
-            <p className="text-sm leading-6 text-text-secondary">
-              {eligibility.message ||
-                "No momento você ainda não tem um direito aberto para criar um pedido. Continue intercedendo no feed."}
-            </p>
+          {isIntercessor && isAccepted && !showPublishCta ? (
+            <div className="space-y-3">
+              <p className="text-sm leading-6 text-text-secondary">{nextAction.message}</p>
+              {nextAction.kind === "follow_request" || nextAction.kind === "find" ? (
+                <ButtonLink href={nextAction.href} variant="secondary" size="lg">
+                  {nextAction.label}
+                </ButtonLink>
+              ) : null}
+            </div>
           ) : null}
 
           <div className="flex flex-col gap-3 sm:flex-row">

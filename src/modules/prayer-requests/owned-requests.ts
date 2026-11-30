@@ -17,8 +17,30 @@ export type OwnedPrayerRequestItem = {
 
 const CURRENT_STATUSES = ["open", "paused"] as const
 
+type OwnedCursor = { createdAt: Date; id: string }
+
+function encodeOwnedCursor(createdAt: Date, id: string) {
+  return `${createdAt.toISOString()}|${id}`
+}
+
+function parseOwnedCursor(raw: string | null | undefined): OwnedCursor | null {
+  if (!raw?.trim()) return null
+  const sep = raw.lastIndexOf("|")
+  if (sep <= 0) {
+    throw new DomainError("Cursor de paginação inválido.", "INVALID_CURSOR", 400)
+  }
+  const iso = raw.slice(0, sep)
+  const id = raw.slice(sep + 1).trim()
+  const createdAt = new Date(iso)
+  if (!id || Number.isNaN(createdAt.getTime())) {
+    throw new DomainError("Cursor de paginação inválido.", "INVALID_CURSOR", 400)
+  }
+  return { createdAt, id }
+}
+
 /**
  * Pedidos de titularidade exclusiva do autor autenticado.
+ * Paginação determinística: createdAt desc, id desc.
  */
 export async function listOwnedPrayerRequests(input: {
   authorId: string
@@ -35,13 +57,31 @@ export async function listOwnedPrayerRequests(input: {
   }
 
   const limit = Math.min(Math.max(input.limit ?? 20, 1), 50)
+  let cursor: OwnedCursor | null = null
+  try {
+    cursor = parseOwnedCursor(input.cursor)
+  } catch (error) {
+    if (error instanceof DomainError && error.code === "INVALID_CURSOR") {
+      cursor = null
+    } else {
+      throw error
+    }
+  }
+
   const rows = await prisma.prayerRequest.findMany({
     where: {
       authorId: input.authorId,
       isSyntheticFixture: false,
-      ...(input.cursor ? { createdAt: { lt: new Date(input.cursor) } } : {}),
+      ...(cursor
+        ? {
+            OR: [
+              { createdAt: { lt: cursor.createdAt } },
+              { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+            ],
+          }
+        : {}),
     },
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: limit + 1,
     select: {
       id: true,
@@ -54,7 +94,8 @@ export async function listOwnedPrayerRequests(input: {
   })
 
   const page = rows.slice(0, limit)
-  const next = rows.length > limit ? page[page.length - 1]!.createdAt.toISOString() : null
+  const last = page[page.length - 1]
+  const next = rows.length > limit && last ? encodeOwnedCursor(last.createdAt, last.id) : null
 
   return {
     items: page.map((row) => ({

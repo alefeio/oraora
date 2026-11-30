@@ -1,8 +1,7 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { beforeAll, describe, expect, it } from "vitest"
 import { prisma } from "@/lib/db/prisma"
 import { getPrayerReadAccess } from "@/modules/intercession/authorization"
-import { submitPrayer } from "@/modules/intercession/submit-prayer"
 import { decidePrayerValidation } from "@/modules/intercession/validate-prayer"
 import { createPrayerRequest } from "@/modules/prayer-requests/create-request"
 import {
@@ -29,20 +28,39 @@ describe.runIf(enabled)("HTTP authorization domain coverage", () => {
       const outsider = await createDbTestUser("Authz Outsider")
       const bannedAdmin = await createDbTestUser("Authz Banned Admin", "ADMIN", true)
       const target = await createDbTestRequest(beneficiary.id, categoryId)
-      const submitted = await submitPrayer({
-        intercessorId: intercessor.id,
-        requestId: target.id,
-        body: "Oração privada entre os atores autorizados.",
-        idempotencyKey: `authz_${randomUUID().slice(0, 12)}`,
-      })
-      const prayer = await prisma.prayer.findUniqueOrThrow({
-        where: { id: submitted.prayer.id },
+      const body = "Oração aguardando moderação entre atores autorizados."
+      const prayer = await prisma.prayer.create({
+        data: {
+          requestId: target.id,
+          intercessorId: intercessor.id,
+          beneficiaryId: beneficiary.id,
+          medium: "text",
+          body,
+          status: "submitted",
+          contentHash: createHash("sha256").update(body).digest("hex"),
+          idempotencyKey: `authz_${randomUUID().slice(0, 12)}`,
+          validation: {
+            create: {
+              policyVersion: 1,
+              outcome: "pending",
+              effects: { reciprocity: null, feedCount: null, solidarity: null },
+              signals: { legacy: true },
+            },
+          },
+        },
         include: { validation: true },
       })
 
       expect(getPrayerReadAccess(outsider, prayer)).toBe("forbidden")
       expect(getPrayerReadAccess(beneficiary, prayer)).toBe("hidden")
       expect(getPrayerReadAccess(intercessor, prayer)).toBe("allowed")
+      expect(
+        getPrayerReadAccess(beneficiary, {
+          ...prayer,
+          status: "withdrawn",
+          validation: { outcome: "accepted" },
+        }),
+      ).toBe("hidden")
       await expect(
         decidePrayerValidation({
           prayerId: prayer.id,

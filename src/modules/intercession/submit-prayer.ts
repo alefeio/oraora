@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { prisma } from "@/lib/db/prisma"
 import { recordAuditEvent } from "@/lib/security/audit"
 import { fingerprintPayload, normalizeIdempotencyKey } from "@/lib/security/idempotency"
-import { lockIntercessorUser } from "@/modules/reciprocity/eligibility"
+import { lockIntercessorUser, lockPrayerRequest } from "@/modules/reciprocity/eligibility"
 import { applyValidationDecision } from "./apply-validation"
 import { DomainError, PrayerNotAllowedError } from "./errors"
 import { toPrayerDto } from "./dto"
@@ -123,8 +123,20 @@ export async function submitPrayer(input: SubmitPrayerInput) {
       "REQUEST_NOT_ACCEPTING",
     )
   }
+  if (request.status === "paused") {
+    throw new PrayerNotAllowedError(
+      "Este pedido está pausado e não recebe novas orações.",
+      "REQUEST_PAUSED",
+    )
+  }
   if (request.status === "closed") {
     throw new PrayerNotAllowedError("Este pedido está encerrado.", "REQUEST_CLOSED")
+  }
+  if (request.status !== "open") {
+    throw new PrayerNotAllowedError(
+      "Este pedido não recebe novas orações.",
+      "REQUEST_NOT_ACCEPTING",
+    )
   }
   if (request.contentVisibility !== "authenticated") {
     throw new PrayerNotAllowedError("Você não tem acesso a este pedido.", "REQUEST_RESTRICTED")
@@ -159,8 +171,34 @@ export async function submitPrayer(input: SubmitPrayerInput) {
 
   try {
     const prayer = await prisma.$transaction(async (tx) => {
-      // Serializa o intercessor antes de contar frequência/duplicata e abrir elegibilidade.
+      // Ordem canônica: usuário → pedido (serializa submissão vs pause/close).
       await lockIntercessorUser(tx, input.intercessorId)
+      await lockPrayerRequest(tx, input.requestId)
+
+      const lockedRequest = await tx.prayerRequest.findUniqueOrThrow({
+        where: { id: input.requestId },
+      })
+      if (lockedRequest.status !== "open") {
+        if (lockedRequest.status === "paused") {
+          throw new PrayerNotAllowedError(
+            "Este pedido está pausado e não recebe novas orações.",
+            "REQUEST_PAUSED",
+          )
+        }
+        if (lockedRequest.status === "closed") {
+          throw new PrayerNotAllowedError("Este pedido está encerrado.", "REQUEST_CLOSED")
+        }
+        throw new PrayerNotAllowedError(
+          "Este pedido não recebe novas orações.",
+          "REQUEST_NOT_ACCEPTING",
+        )
+      }
+      if (lockedRequest.authorId === input.intercessorId) {
+        throw new PrayerNotAllowedError(
+          "Você não pode orar pelo próprio pedido.",
+          "SELF_PRAYER_FORBIDDEN",
+        )
+      }
 
       const windowStart = new Date(Date.now() - ABUSE_RATE_LIMITS.windowMs)
       const [submissionsInWindow, duplicateHashCount] = await Promise.all([

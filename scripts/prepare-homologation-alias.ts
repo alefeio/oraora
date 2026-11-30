@@ -1,5 +1,5 @@
 /**
- * UI-06 — vínculo permanente do domínio de homologação à branch do dashboard de jornada.
+ * UI-06.1 — vínculo permanente do domínio de homologação à branch de ciclo de vida.
  *
  * Uso:
  *   npx tsx scripts/prepare-homologation-alias.ts --check
@@ -17,7 +17,7 @@ import path from "node:path"
 const HOMOLOG_HOST = "homologacao.oraora.ia.br"
 const PROJECT = "oraora"
 const SCOPE = "alefeios-projects"
-const BRANCH = "feature/ui-06-prayer-journey-dashboard"
+const BRANCH = "feature/ui-06-1-request-lifecycle"
 const BETTER_AUTH_ORIGIN = `https://${HOMOLOG_HOST}`
 
 const apply = process.argv.includes("--apply")
@@ -84,7 +84,7 @@ async function main() {
   if (!apply) {
     console.info(
       aligned
-        ? "check_ok: domínio já aponta para a branch do UI-06."
+        ? "check_ok: domínio já aponta para a branch do UI-06.1."
         : `check_drift: gitBranch atual=${String(before.gitBranch ?? "null")}; desejado=${BRANCH}. Rode --apply.`,
     )
     return
@@ -126,7 +126,7 @@ async function main() {
         "vercel",
         "alias",
         "set",
-        "oraora-git-feature-ui-06-prayer-journey-dashboard-alefeios-projects.vercel.app",
+        "oraora-git-feature-ui-06-1-request-lifecycle-alefeios-projects.vercel.app",
         HOMOLOG_HOST,
         "--scope",
         SCOPE,
