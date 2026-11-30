@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { failure, ok } from "@/lib/api/http"
 import { requireUserApi } from "@/lib/auth/session"
+import { apiFailureIfTransient } from "@/lib/db/guard"
 import { DomainError } from "@/modules/intercession"
 import {
   getReadablePrayerRequestById,
@@ -29,7 +30,9 @@ export async function GET(_request: Request, context: RouteContext) {
     })
     if (!prayerRequest) return failure(404, "Pedido não encontrado.")
     return ok({ prayerRequest })
-  } catch {
+  } catch (err) {
+    const transient = apiFailureIfTransient(err)
+    if (transient) return transient
     return failure(500, "Não foi possível carregar o pedido.")
   }
 }
@@ -65,6 +68,8 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (err instanceof DomainError) {
       return failure(err.status, err.message, { code: err.code })
     }
+    const transient = apiFailureIfTransient(err)
+    if (transient) return transient
     return failure(500, "Não foi possível atualizar o pedido.")
   }
 }

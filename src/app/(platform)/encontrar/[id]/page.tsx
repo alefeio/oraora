@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge"
 import { ButtonLink } from "@/components/ui/button"
 import { requireUser } from "@/lib/auth/session"
 import { PRODUCT_DISPLAY_NAME } from "@/lib/config/product"
+import { redirectIfTransientDb } from "@/lib/db/guard"
 import { RequestLifecycleActions } from "@/components/prayer/request-lifecycle-actions"
 import { getPrayerSubmissionAvailability } from "@/modules/intercession/prayer-availability"
 import { getReadablePrayerRequestById } from "@/modules/prayer-requests"
@@ -32,9 +33,16 @@ export default function PrayerRequestDetailPage(props: PageProps) {
 async function PrayerRequestDetailContent({ params }: PageProps) {
   const session = await requireUser()
   const { id } = await params
-  const prayerRequest = await getReadablePrayerRequestById(id, {
-    viewerUserId: session.user.id,
-  })
+  let prayerRequest: Awaited<ReturnType<typeof getReadablePrayerRequestById>>
+  try {
+    prayerRequest = await getReadablePrayerRequestById(id, {
+      viewerUserId: session.user.id,
+    })
+  } catch (error) {
+    redirectIfTransientDb(error, `/encontrar/${id}`)
+    throw error
+  }
+  // paused/closed de terceiros e removidos → 404 controlado (não 500).
   if (!prayerRequest) notFound()
 
   const isOwnRequest = prayerRequest.viewerIsAuthor === true

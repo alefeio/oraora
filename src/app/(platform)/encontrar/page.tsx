@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge"
 import { Card, EmptyState } from "@/components/ui/card"
 import { requireUser } from "@/lib/auth/session"
 import { PRODUCT_DISPLAY_NAME } from "@/lib/config/product"
+import { redirectIfTransientDb } from "@/lib/db/guard"
 import { listFeedWithFilterCategories, summarizeStory } from "@/modules/prayer-requests"
 
 export const metadata = {
@@ -30,9 +31,18 @@ async function EncontrarContent({ searchParams }: PageProps) {
   const params = await searchParams
   const requestedCategory = params.category?.trim() || undefined
 
-  const { requests: allRequests, filterCategories } = await listFeedWithFilterCategories({
-    viewerUserId: session.user.id,
-  })
+  let allRequests: Awaited<ReturnType<typeof listFeedWithFilterCategories>>["requests"]
+  let filterCategories: Awaited<ReturnType<typeof listFeedWithFilterCategories>>["filterCategories"]
+  try {
+    const feed = await listFeedWithFilterCategories({
+      viewerUserId: session.user.id,
+    })
+    allRequests = feed.requests
+    filterCategories = feed.filterCategories
+  } catch (error) {
+    redirectIfTransientDb(error, "/encontrar")
+    throw error
+  }
 
   // ?category= sem pedidos na fila principal → feed geral, sem erro.
   const categorySlug =

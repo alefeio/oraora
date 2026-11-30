@@ -17,6 +17,14 @@ function redactDatabaseMessage(message: string) {
   return message.replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted-url]")
 }
 
+function poolSnapshot(pool: Pool) {
+  return {
+    total: pool.totalCount,
+    idle: pool.idleCount,
+    waiting: pool.waitingCount,
+  }
+}
+
 function releaseLateClient(client: PoolClient) {
   try {
     client.release(true)
@@ -36,9 +44,17 @@ function installTransientConnectRetry(pool: Pool, onVercel: boolean) {
   async function connectWithRetry(): Promise<PoolClient> {
     return withTransientDbRetry(() => originalConnect() as Promise<PoolClient>, {
       ...retryOptions,
+      probeLabel: "pool.connect",
       onLateResult: (value) => {
         releaseLateClient(value as PoolClient)
       },
+    }).catch((error: unknown) => {
+      console.error("pool_connect_exhausted", {
+        name: error instanceof Error ? error.name : "Error",
+        message: error instanceof Error ? redactDatabaseMessage(error.message).slice(0, 160) : "unknown",
+        pool: poolSnapshot(pool),
+      })
+      throw error
     })
   }
 
@@ -73,7 +89,7 @@ function createPool() {
     // Serverless: poucas conexões; idle curto evita soquetes mortos após idle-close do Prisma Postgres.
     max: onVercel ? 3 : 10,
     idleTimeoutMillis: onVercel ? 1_000 : 30_000,
-    // Connect curto: cada tentativa cabe em attemptTimeoutMs do retry serverless (3.5s).
+    // Connect ≤ attemptTimeoutMs (3.5s) para falhar cedo e permitir retry no orçamento de 8s.
     connectionTimeoutMillis: onVercel ? 3_000 : 5_000,
     allowExitOnIdle: !onVercel,
   }
@@ -85,6 +101,7 @@ function createPool() {
       name: error.name,
       code,
       message: redactDatabaseMessage(error.message),
+      pool: poolSnapshot(pool),
     })
   })
 
@@ -101,4 +118,9 @@ export const pool = globalForPool.intercessaoPgPool ?? createPool()
 
 if (process.env.NODE_ENV !== "production") {
   globalForPool.intercessaoPgPool = pool
+}
+
+/** Snapshot sanitizado para diagnóstico (sem connection string). */
+export function getPoolDiagnostics() {
+  return poolSnapshot(pool)
 }
