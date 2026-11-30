@@ -5,7 +5,7 @@ import { SiteHeader } from "@/components/layout/site-header"
 import { ButtonLink } from "@/components/ui/button"
 import { requireUser } from "@/lib/auth/session"
 import { PRODUCT_DISPLAY_NAME, PRODUCT_PRINCIPLE } from "@/lib/config/product"
-import { listActiveCategories } from "@/modules/prayer-requests"
+import { findCurrentOwnedPrayerRequest, listActiveCategories } from "@/modules/prayer-requests"
 import { getRequestEligibilitySnapshot } from "@/modules/reciprocity"
 
 export const metadata = {
@@ -25,10 +25,44 @@ export default function PedirPage() {
 
 async function PedirContent() {
   const session = await requireUser()
-  const [eligibility, categories] = await Promise.all([
+  const [eligibility, categories, currentRequest] = await Promise.all([
     getRequestEligibilitySnapshot(session.user.id),
     listActiveCategories(),
+    findCurrentOwnedPrayerRequest(session.user.id),
   ])
+
+  if (currentRequest) {
+    return (
+      <>
+        <SiteHeader mode="app" />
+        <main className="layout-shell flex min-w-0 max-w-xl flex-col gap-6 py-10 sm:py-12">
+          <header className="space-y-3">
+            <p className="brand-kicker">
+              <span className="brand-kicker-dot" aria-hidden />
+              Pedir
+            </p>
+            <h1 className="text-2xl font-bold tracking-tight text-primary sm:text-3xl">
+              Você já tem um pedido em andamento
+            </h1>
+            <hr className="brand-rule" />
+          </header>
+          <p className="text-base leading-7 text-text-secondary">
+            Acompanhe o pedido atual antes de publicar outro. Continuar orando por outras pessoas
+            não abre um segundo pedido enquanto este estiver aberto.
+          </p>
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <ButtonLink href="/account/pedidos" size="lg">
+              Acompanhar meu pedido
+            </ButtonLink>
+            <ButtonLink href={`/encontrar/${currentRequest.id}`} variant="secondary" size="lg">
+              Ver detalhes
+            </ButtonLink>
+          </div>
+        </main>
+        <SiteFooter />
+      </>
+    )
+  }
 
   if (!eligibility.canPublish) {
     return (

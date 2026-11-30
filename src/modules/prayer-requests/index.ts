@@ -10,6 +10,12 @@ export {
 } from "./creation-guard"
 export { createPrayerRequest, derivePublicLabel } from "./create-request"
 export {
+  listOwnedPrayerRequests,
+  findCurrentOwnedPrayerRequest,
+  hasActiveOwnedPrayerRequest,
+} from "./owned-requests"
+export type { OwnedPrayerRequestItem } from "./owned-requests"
+export {
   listActiveCategories,
   listFeedPrayerRequests,
   listFeedWithFilterCategories,

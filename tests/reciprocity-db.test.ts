@@ -130,6 +130,7 @@ describe.runIf(enabled)("reciprocity database", () => {
       const snapAfter = await getRequestEligibilitySnapshot(intercessor.id)
       expect(snapAfter.canPublish).toBe(false)
 
+      // Pedido ainda aberto: invariante OPEN_REQUEST_EXISTS tem precedência sobre elegibilidade.
       await expect(
         createPrayerRequest({
           authorId: intercessor.id,
@@ -141,7 +142,7 @@ describe.runIf(enabled)("reciprocity database", () => {
           publicLabel: "Anônimo",
           idempotencyKey: `pub2_${randomUUID().slice(0, 12)}`,
         }),
-      ).rejects.toBeInstanceOf(EligibilityRequiredError)
+      ).rejects.toMatchObject({ code: "OPEN_REQUEST_EXISTS", status: 409 })
     },
     timeout,
   )
